@@ -523,7 +523,7 @@ function DashboardLayout({ isAdmin = false }: DashboardLayoutProps) {
               title="Runara"
               style={{ width: isVisualExpanded ? 'calc(100% - 32px)' : '40px' }}
             >
-              <img src="/runara-icon.png" alt="" className="size-8 shrink-0 object-contain" />
+              <img src="/runara-icon-256.png" alt="" className="size-8 shrink-0 object-contain" />
               <div className={`min-w-0 text-left transition-all ease-in-out ${
                 isVisualExpanded
                   ? 'opacity-100 max-w-[150px] ml-3 duration-300 delay-100'

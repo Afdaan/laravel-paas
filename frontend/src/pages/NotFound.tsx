@@ -24,7 +24,7 @@ function NotFound() {
             aria-label={t('notFound.homeLinkLabel')}
             className="shrink-0 rounded-lg p-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background lg:absolute lg:left-0 lg:-translate-x-[calc(100%+0.75rem)]"
           >
-            <img src="/runara-icon.png" alt="" className="size-20 object-contain sm:size-24 lg:size-28" />
+            <img src="/runara-icon-256.png" alt="" className="size-20 object-contain sm:size-24 lg:size-28" />
           </Link>
 
           <div className="relative" aria-hidden="true">
