@@ -15,7 +15,7 @@ function NotFound() {
         <div className="absolute inset-y-0 right-[8%] hidden border-l border-border/50 lg:block" />
       </div>
 
-      <header className="relative z-10 flex h-20 items-center justify-center sm:h-24">
+      <header className="relative z-10 mx-auto flex h-20 max-w-6xl items-center px-6 sm:h-24 sm:px-10 lg:px-16">
         <Link
           to="/"
           aria-label={t('notFound.homeLinkLabel')}
