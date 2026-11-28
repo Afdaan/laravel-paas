@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 const nginxConfig = readFileSync(resolve(process.cwd(), 'nginx.conf'), 'utf8')
 const cspHeader = nginxConfig
   .split('\n')
-  .find((line) => line.includes('add_header Content-Security-Policy-Report-Only'))
+  .find((line) => line.includes('add_header Content-Security-Policy "'))
 
 const directive = (name: string) => {
   const match = cspHeader?.match(new RegExp(`${name} ([^;\"]+)`))
@@ -13,13 +13,16 @@ const directive = (name: string) => {
 }
 
 describe('frontend Nginx security headers', () => {
-  it('sets CSP report-only on SPA document responses', () => {
+  it('enforces CSP on SPA document responses', () => {
     expect(cspHeader).toBeDefined()
     expect(cspHeader).toContain(' always;')
+    expect(nginxConfig).not.toContain('Content-Security-Policy-Report-Only')
   })
 
-  it('keeps JavaScript restricted to the Runara origin', () => {
-    expect(directive('script-src')).toBe("'self'")
+  it('restricts JavaScript to Runara and the Cloudflare analytics beacon', () => {
+    expect(directive('script-src')).toBe(
+      "'self' https://static.cloudflareinsights.com/beacon.min.js https://static.cloudflareinsights.com/beacon.min.js/",
+    )
   })
 
   it('allows only the external image host used by GitHub avatars', () => {
