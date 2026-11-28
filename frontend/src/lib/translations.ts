@@ -2298,7 +2298,7 @@ export const translations = {
     },
     notFound: {
       title: "Halaman tidak ditemukan",
-      description: "Halaman yang Anda cari tidak tersedia, telah dipindahkan, atau alamat yang dimasukkan tidak tepat.",
+      description: "Halaman yang dicari tidak tersedia.",
       homeLinkLabel: "Buka halaman beranda",
       backToHome: "Kembali ke beranda",
       openDashboard: "Buka dasbor",
