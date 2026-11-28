@@ -114,6 +114,7 @@ export const translations = {
     notFound: {
       title: "Page not found",
       description: "The page you are looking for is unavailable, has been moved, or the address entered is incorrect.",
+      homeLinkLabel: "Go to homepage",
       backToHome: "Back to homepage",
       openDashboard: "Open dashboard",
     },
@@ -2298,6 +2299,7 @@ export const translations = {
     notFound: {
       title: "Halaman tidak ditemukan",
       description: "Halaman yang Anda cari tidak tersedia, telah dipindahkan, atau alamat yang dimasukkan tidak tepat.",
+      homeLinkLabel: "Buka halaman beranda",
       backToHome: "Kembali ke beranda",
       openDashboard: "Buka dasbor",
     },
