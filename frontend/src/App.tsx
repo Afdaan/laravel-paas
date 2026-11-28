@@ -24,6 +24,7 @@ import Setup from './pages/Setup'
 // Lazy loaded pages for performance
 const Landing = lazy(() => import('./pages/Landing'))
 const Login = lazy(() => import('./pages/Login'))
+const NotFound = lazy(() => import('./pages/NotFound'))
 const UserDashboard = lazy(() => import('./pages/user/Dashboard'))
 const UserProjects = lazy(() => import('./pages/user/Projects'))
 const UserNewProject = lazy(() => import('./pages/user/NewProject'))
@@ -275,8 +276,8 @@ function App() {
           <Route path="billing" element={<AdminBilling />} />
         </Route>
 
-        {/* Fallback */}
-        <Route path="*" element={<Navigate to="/" replace />} />
+        {/* Unknown SPA routes */}
+        <Route path="*" element={<NotFound />} />
       </Routes>
     </Suspense>
     </>
