@@ -28,8 +28,10 @@ function NotFound() {
           </Link>
 
           <div className="relative" aria-hidden="true">
-            <p className="select-none text-[clamp(7rem,24vw,18rem)] font-semibold leading-[0.72] tracking-[-0.1em] text-muted/70 lg:text-[clamp(11rem,19vw,18rem)]">
-              404
+            <p className="select-none text-[clamp(7rem,24vw,18rem)] font-extrabold leading-[0.82] tracking-[-0.085em] text-foreground lg:text-[clamp(11rem,19vw,18rem)]">
+              <span>4</span>
+              <span className="text-muted/70">0</span>
+              <span>4</span>
             </p>
             <span className="absolute bottom-0 left-0 h-px w-20 bg-border" />
           </div>
@@ -38,12 +40,12 @@ function NotFound() {
         <div className="flex flex-col items-center text-center lg:items-start lg:text-left">
           <h1
             id="not-found-title"
-            className="max-w-2xl text-balance text-4xl font-semibold tracking-[-0.045em] sm:text-5xl lg:text-6xl"
+            className="max-w-2xl text-balance text-[clamp(3.25rem,8vw,7rem)] font-extrabold leading-[0.92] tracking-[-0.055em]"
           >
             {t('notFound.title')}
           </h1>
 
-          <p className="mt-5 max-w-xl text-pretty text-sm leading-6 text-muted-foreground sm:text-base sm:leading-7">
+          <p className="mt-6 max-w-xl text-pretty text-base font-medium leading-7 text-muted-foreground sm:text-lg sm:leading-8">
             {t('notFound.description')}
           </p>
 
