@@ -50,7 +50,7 @@ const sectionReveal = {
 }
 
 function BrandMark({ className }: { className?: string }) {
-  return <img src="/runara-icon.png" alt="" className={cn('block size-9 object-contain', className)} />
+  return <img src="/runara-icon-256.png" alt="" className={cn('block size-9 object-contain', className)} />
 }
 
 export default function Landing() {

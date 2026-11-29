@@ -111,6 +111,13 @@ export const translations = {
       openNavigation: "Open navigation",
       closeNavigation: "Close navigation",
     },
+    notFound: {
+      title: "Page not found",
+      description: "The page you are looking for is unavailable, has been moved, or the address entered is incorrect.",
+      homeLinkLabel: "Go to homepage",
+      backToHome: "Back to homepage",
+      openDashboard: "Open dashboard",
+    },
     system: {
       updating: "System Update in Progress",
       updatingDesc: "The server is performing a routine update. Please wait a few seconds and refresh.",
@@ -2288,6 +2295,13 @@ export const translations = {
       dragToResize: "Seret untuk mengubah ukuran navbar (sembunyikan jika mentok kiri)",
       openNavigation: "Buka navigasi",
       closeNavigation: "Tutup navigasi",
+    },
+    notFound: {
+      title: "Halaman tidak ditemukan",
+      description: "Halaman yang dicari tidak tersedia.",
+      homeLinkLabel: "Buka halaman beranda",
+      backToHome: "Kembali ke beranda",
+      openDashboard: "Buka dasbor",
     },
     system: {
       updating: "System Update sedang berjalan",

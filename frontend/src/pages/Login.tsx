@@ -137,7 +137,7 @@ function Login() {
       <header className="border-b border-border bg-background">
         <nav className="mx-auto flex min-h-20 w-full max-w-[90rem] items-center justify-between gap-4 px-4 sm:px-6 lg:px-10" aria-label={t('landing.primaryNavigation')}>
           <Link to="/" className="flex min-h-11 items-center gap-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-            <img src="/runara-icon.png" alt="" className="size-9 object-contain" />
+            <img src="/runara-icon-256.png" alt="" className="size-9 object-contain" />
             <span className="text-base font-extrabold tracking-[-0.03em]">Runara</span>
           </Link>
           <div className={isDark ? 'runara-surface flex items-center gap-2' : 'flex items-center gap-2'}>
@@ -172,7 +172,7 @@ function Login() {
 
             <Card className="gap-0 border border-border py-0 shadow-xl shadow-foreground/5" aria-labelledby="login-title">
               <CardHeader className="items-center gap-4 border-b border-border px-5 py-8 text-center sm:px-8 sm:py-10">
-                <img src="/runara-icon.png" alt="" className="mx-auto size-11 object-contain" />
+                <img src="/runara-icon-256.png" alt="" className="mx-auto size-11 object-contain" />
                 <div>
                   <h1 id="login-title" className="text-3xl font-extrabold tracking-[-0.045em] sm:text-4xl">{t('login.eyebrow')}</h1>
                   <p className="mt-3 max-w-sm leading-6 text-muted-foreground">{t('login.desc')}</p>
