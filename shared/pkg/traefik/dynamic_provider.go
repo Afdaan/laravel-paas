@@ -5,13 +5,18 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/laravel-paas/shared/config"
 	"github.com/laravel-paas/shared/models"
 	"github.com/redis/go-redis/v9"
 )
 
-const DynamicConfigCacheKey = "traefik:dynamic_config"
+const (
+	DynamicConfigCacheKey = "traefik:dynamic_config"
+	// Traefik polls the HTTP provider every 2s; keep the old target alive with an extra cycle of margin.
+	DynamicConfigPropagationDelay = 5 * time.Second
+)
 
 // GetProjectDynamicFilePath returns the path to the dynamic configuration file for a given project
 func GetProjectDynamicFilePath(cfg *config.Config, userID uint, projectID uint, subdomain string) string {

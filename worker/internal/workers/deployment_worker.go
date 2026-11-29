@@ -31,6 +31,7 @@ import (
 	"github.com/laravel-paas/shared/infrastructure"
 	sharedDocker "github.com/laravel-paas/shared/infrastructure/docker"
 	"github.com/laravel-paas/shared/models"
+	"github.com/laravel-paas/shared/pkg/traefik"
 	"github.com/laravel-paas/shared/pkg/utils"
 	"github.com/laravel-paas/shared/repositories"
 	"github.com/laravel-paas/shared/services/billinggate"
@@ -2079,14 +2080,24 @@ func (w *DeploymentWorker) deployProject(ctx context.Context, project *models.Pr
 		_ = w.redisService.SetIdempotency(project.ID, cloneHash, project.Subdomain, job.Type)
 	}
 
-	if err := w.projectService.InvalidateSubdomainCache(project.Subdomain); err != nil {
-		slog.Warn("Failed to invalidate cache", "subdomain", project.Subdomain, "error", err)
+	routingReady := true
+	if err := w.projectService.InvalidateRoutingCaches(project.Subdomain); err != nil {
+		routingReady = false
+		slog.Warn("Failed to invalidate routing caches after promotion; preserving previous container", "subdomain", project.Subdomain, "error", err)
+		appendLog(">> WARNING: Routing cache refresh failed. Previous instance will remain available for custom domains.")
+	} else if oldContainerID != nil && exposure.WebFacing {
+		appendLog(">> Waiting for routing configuration propagation...")
+		select {
+		case <-ctx.Done():
+			routingReady = false
+		case <-time.After(traefik.DynamicConfigPropagationDelay):
+		}
 	}
 
 	if !w.transitionDeploymentState(project, job.JobID, models.DepStatusCleanup, 95, "cleaning_legacy_instance", "Removing previous container instance") {
 		return
 	}
-	if oldContainerID != nil {
+	if routingReady && oldContainerID != nil {
 		// The container ID is deliberately omitted: deployment_message is returned
 		// verbatim to the project owner and carries no value for the reader.
 		slog.Info("Cleaning up legacy instance", "subdomain", project.Subdomain)
@@ -2096,7 +2107,11 @@ func (w *DeploymentWorker) deployProject(ctx context.Context, project *models.Pr
 		}
 	}
 
-	w.dockerService.CleanupLegacyContainers(project.Subdomain, newContainerID, project.WorkerContainerID)
+	if routingReady {
+		w.dockerService.CleanupLegacyContainers(project.Subdomain, newContainerID, project.WorkerContainerID)
+	} else if oldContainerID != nil {
+		appendLog(">> Previous instance preserved until routing cache recovery.")
+	}
 
 	// Prune old project image builds according to retention policy
 	maxRetentionStr := w.getSetting(models.SettingMaxImageRetention, models.DefaultMaxImageRetention)

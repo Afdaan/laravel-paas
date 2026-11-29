@@ -78,6 +78,17 @@ func (s *ProjectService) InvalidateSubdomainCache(subdomain string) error {
 	return s.redisService.DeleteCache(key)
 }
 
+func invalidateRoutingCaches(deleteCache func(string) error, subdomain string) error {
+	return errors.Join(
+		deleteCache(fmt.Sprintf("proxy:subdomain:%s", subdomain)),
+		deleteCache(traefik.DynamicConfigCacheKey),
+	)
+}
+
+func (s *ProjectService) InvalidateRoutingCaches(subdomain string) error {
+	return invalidateRoutingCaches(s.redisService.DeleteCache, subdomain)
+}
+
 func (s *ProjectService) PromoteRolloutContainer(id uint, newContainerID string) error {
 	return s.projectRepo.PromoteRolloutContainer(id, newContainerID)
 }
@@ -361,22 +372,32 @@ func (s *ProjectService) RecreateProjectZeroDowntime(ctx context.Context, projec
 	project.ContainerID = &newID
 	project.RolloutContainerID = nil
 
-	time.Sleep(2 * time.Second)
-
-	logFunc("")
-	logFunc(">> Cleaning up legacy resources...")
-	slog.Info("Cleaning up legacy containers",
-		"subdomain", project.Subdomain,
-		"oldWebID", oldWebID)
-
-	if err := s.dockerService.RemoveContainer(oldWebID, oldWorkerID); err != nil {
-		logFunc("✗ Failed to prune legacy resources: " + err.Error())
-		slog.Warn("Failed to remove old containers after successful swap", "error", err)
-	} else {
-		logFunc("✓ Legacy resources cleaned up.")
+	routingReady := true
+	if err := s.InvalidateRoutingCaches(project.Subdomain); err != nil {
+		routingReady = false
+		slog.Warn("Failed to invalidate routing caches after recreation; preserving previous container", "subdomain", project.Subdomain, "error", err)
+	} else if project.ResolveRuntimeExposure(0).WebFacing {
+		time.Sleep(traefik.DynamicConfigPropagationDelay)
 	}
 
-	s.dockerService.CleanupLegacyContainers(project.Subdomain, newID, project.WorkerContainerID)
+	logFunc("")
+	if routingReady {
+		logFunc(">> Cleaning up legacy resources...")
+		slog.Info("Cleaning up legacy containers",
+			"subdomain", project.Subdomain,
+			"oldWebID", oldWebID)
+
+		if err := s.dockerService.RemoveContainer(oldWebID, oldWorkerID); err != nil {
+			logFunc("✗ Failed to prune legacy resources: " + err.Error())
+			slog.Warn("Failed to remove old containers after successful swap", "error", err)
+		} else {
+			logFunc("✓ Legacy resources cleaned up.")
+		}
+
+		s.dockerService.CleanupLegacyContainers(project.Subdomain, newID, project.WorkerContainerID)
+	} else {
+		logFunc(">> Previous instance preserved until routing cache recovery.")
+	}
 
 	logFunc("")
 	logFunc("✓ Transition completed.")
