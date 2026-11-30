@@ -81,6 +81,7 @@ func (s *ProjectService) InvalidateSubdomainCache(subdomain string) error {
 func invalidateRoutingCaches(deleteCache func(string) error, subdomain string) error {
 	return errors.Join(
 		deleteCache(fmt.Sprintf("proxy:subdomain:%s", subdomain)),
+		deleteCache(fmt.Sprintf("project:subdomain:%s", subdomain)),
 		deleteCache(traefik.DynamicConfigCacheKey),
 	)
 }

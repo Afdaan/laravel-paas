@@ -75,8 +75,10 @@ func (s *ProjectService) GetBySubdomain(subdomain string) (*models.Project, erro
 		return nil, err
 	}
 
-	if err := s.redisService.SetCache(cacheKey, p, 1*time.Hour); err != nil {
-		slog.Warn("Failed to cache project in Redis", "subdomain", subdomain, "error", err)
+	if shouldCacheSubdomainMapping(p) {
+		if err := s.redisService.SetCache(cacheKey, p, 1*time.Hour); err != nil {
+			slog.Warn("Failed to cache project in Redis", "subdomain", subdomain, "error", err)
+		}
 	}
 
 	return p, nil
@@ -559,12 +561,9 @@ func (s *ProjectService) RequeueDeployment(ctx context.Context, projectID uint, 
 	if s.transitionManager == nil {
 		return fmt.Errorf("transition manager not initialized")
 	}
-	_, err := s.transitionManager.RequeueDeployment(ctx, projectID, jobID, message, initialStatus...)
-	if err == nil {
-		project, _ := s.projectRepo.GetByID(projectID)
-		if project != nil {
-			_ = s.InvalidateSubdomainCache(project.Subdomain)
-		}
+	project, err := s.transitionManager.RequeueDeployment(ctx, projectID, jobID, message, initialStatus...)
+	if err == nil && project != nil && !hasServingRuntime(project) {
+		_ = s.InvalidateSubdomainCache(project.Subdomain)
 	}
 	return err
 }
@@ -574,7 +573,7 @@ func (s *ProjectService) RequeueDeploymentIfMatch(ctx context.Context, expected 
 		return fmt.Errorf("transition manager not initialized")
 	}
 	project, err := s.transitionManager.RequeueDeploymentIfMatch(ctx, expected, jobID, message, initialStatus...)
-	if err == nil {
+	if err == nil && project != nil && !hasServingRuntime(project) {
 		_ = s.InvalidateSubdomainCache(project.Subdomain)
 	}
 	return err

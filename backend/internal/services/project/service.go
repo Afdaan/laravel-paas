@@ -1,6 +1,7 @@
 package project
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -80,9 +81,22 @@ func (s *ProjectService) PopulateURLs(projects []models.Project) {
 	}
 }
 
+func hasServingRuntime(project *models.Project) bool {
+	return project != nil &&
+		project.Status == models.StatusRunning &&
+		project.Subdomain != "" &&
+		project.ContainerID != nil &&
+		*project.ContainerID != ""
+}
+
+func shouldCacheSubdomainMapping(project *models.Project) bool {
+	return hasServingRuntime(project) &&
+		(project.DeploymentStatus == "" || models.IsTerminalDeploymentStatus(project.DeploymentStatus))
+}
+
 // CacheSubdomainMapping syncs project lookup data to Redis
 func (s *ProjectService) CacheSubdomainMapping(project *models.Project) error {
-	if project.Subdomain == "" || project.ContainerID == nil {
+	if !shouldCacheSubdomainMapping(project) {
 		return nil
 	}
 	key := fmt.Sprintf("proxy:subdomain:%s", project.Subdomain)
@@ -92,6 +106,8 @@ func (s *ProjectService) CacheSubdomainMapping(project *models.Project) error {
 
 // InvalidateSubdomainCache removes project mapping from Redis
 func (s *ProjectService) InvalidateSubdomainCache(subdomain string) error {
-	key := fmt.Sprintf("proxy:subdomain:%s", subdomain)
-	return s.redisService.DeleteCache(key)
+	return errors.Join(
+		s.redisService.DeleteCache(fmt.Sprintf("proxy:subdomain:%s", subdomain)),
+		s.redisService.DeleteCache(fmt.Sprintf("project:subdomain:%s", subdomain)),
+	)
 }
