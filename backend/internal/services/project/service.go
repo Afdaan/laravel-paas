@@ -1,6 +1,7 @@
 package project
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/laravel-paas/shared/infrastructure/docker"
 	"github.com/laravel-paas/shared/infrastructure/nginx"
 	"github.com/laravel-paas/shared/models"
+	"github.com/laravel-paas/shared/pkg/routingcache"
 	"github.com/laravel-paas/shared/repositories"
 	"github.com/laravel-paas/shared/services/deployment"
 )
@@ -80,18 +82,33 @@ func (s *ProjectService) PopulateURLs(projects []models.Project) {
 	}
 }
 
+func hasServingRuntime(project *models.Project) bool {
+	return project != nil &&
+		project.Status == models.StatusRunning &&
+		project.Subdomain != "" &&
+		project.ContainerID != nil &&
+		*project.ContainerID != ""
+}
+
+func shouldCacheSubdomainMapping(project *models.Project) bool {
+	return hasServingRuntime(project) &&
+		(project.DeploymentStatus == "" || models.IsTerminalDeploymentStatus(project.DeploymentStatus))
+}
+
 // CacheSubdomainMapping syncs project lookup data to Redis
 func (s *ProjectService) CacheSubdomainMapping(project *models.Project) error {
-	if project.Subdomain == "" || project.ContainerID == nil {
+	if !shouldCacheSubdomainMapping(project) {
 		return nil
 	}
-	key := fmt.Sprintf("proxy:subdomain:%s", project.Subdomain)
+	key := routingcache.ProxySubdomainKey(project.Subdomain)
 	// Cache for 1 hour, auto-refresh on access
 	return s.redisService.SetCache(key, project, 1*time.Hour)
 }
 
 // InvalidateSubdomainCache removes project mapping from Redis
 func (s *ProjectService) InvalidateSubdomainCache(subdomain string) error {
-	key := fmt.Sprintf("proxy:subdomain:%s", subdomain)
-	return s.redisService.DeleteCache(key)
+	return errors.Join(
+		s.redisService.DeleteCache(routingcache.ProxySubdomainKey(subdomain)),
+		s.redisService.DeleteCache(routingcache.ProjectSubdomainKey(subdomain)),
+	)
 }

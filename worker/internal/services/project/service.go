@@ -13,6 +13,7 @@ import (
 	"github.com/laravel-paas/shared/infrastructure/nginx"
 	"github.com/laravel-paas/shared/models"
 	"github.com/laravel-paas/shared/pkg/metrics"
+	"github.com/laravel-paas/shared/pkg/routingcache"
 	"github.com/laravel-paas/shared/pkg/traefik"
 	"github.com/laravel-paas/shared/repositories"
 	"github.com/laravel-paas/shared/services/deployment"
@@ -33,6 +34,12 @@ type ProjectService struct {
 }
 
 var ErrRolloutPersistence = errors.New("rollout persistence failed")
+
+const (
+	routingConfigPropagationTimeout = 20 * time.Second
+	routingConfigPollInterval       = 250 * time.Millisecond
+	routingConfigApplyGracePeriod   = 5 * time.Second
+)
 
 func NewProjectService(
 	cfg *config.Config,
@@ -65,17 +72,84 @@ func (s *ProjectService) GetConfig() *config.Config {
 	return s.cfg
 }
 
-func (s *ProjectService) CacheSubdomainMapping(project *models.Project) error {
-	if project.Subdomain == "" || project.ContainerID == nil {
-		return nil
-	}
-	key := fmt.Sprintf("proxy:subdomain:%s", project.Subdomain)
-	return s.redisService.SetCache(key, project, 1*time.Hour)
+func (s *ProjectService) InvalidateSubdomainCache(subdomain string) error {
+	return invalidateSubdomainCaches(s.redisService.DeleteCache, subdomain)
 }
 
-func (s *ProjectService) InvalidateSubdomainCache(subdomain string) error {
-	key := fmt.Sprintf("proxy:subdomain:%s", subdomain)
-	return s.redisService.DeleteCache(key)
+func invalidateSubdomainCaches(deleteCache func(string) error, subdomain string) error {
+	return errors.Join(
+		deleteCache(routingcache.ProxySubdomainKey(subdomain)),
+		deleteCache(routingcache.ProjectSubdomainKey(subdomain)),
+	)
+}
+
+func waitForRoutingConfigGeneration(ctx context.Context, generation int64, observed func() (int64, error)) error {
+	ticker := time.NewTicker(routingConfigPollInterval)
+	defer ticker.Stop()
+
+	var lastErr error
+	for {
+		current, err := observed()
+		if err == nil {
+			lastErr = nil
+			if current >= generation {
+				return nil
+			}
+		} else {
+			lastErr = err
+		}
+
+		select {
+		case <-ctx.Done():
+			if lastErr != nil {
+				return fmt.Errorf("routing config acknowledgement failed: %w", lastErr)
+			}
+			return fmt.Errorf("routing config acknowledgement timed out: %w", ctx.Err())
+		case <-ticker.C:
+		}
+	}
+}
+
+func waitForRoutingApplyGrace(ctx context.Context, delay time.Duration) error {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return fmt.Errorf("routing config apply grace interrupted: %w", ctx.Err())
+	case <-timer.C:
+		return nil
+	}
+}
+
+func (s *ProjectService) RefreshRouting(ctx context.Context, subdomain string) (int64, error) {
+	start := time.Now()
+	defer func() { metrics.GetCollector().ObserveRoutingPropagationDuration(time.Since(start)) }()
+
+	generation, err := s.BeginRoutingRefresh(subdomain)
+	if err != nil {
+		return 0, err
+	}
+
+	waitCtx, cancel := context.WithTimeout(ctx, routingConfigPropagationTimeout)
+	defer cancel()
+	if err := waitForRoutingConfigGeneration(waitCtx, generation, s.redisService.GetObservedRoutingConfigGeneration); err != nil {
+		metrics.GetCollector().IncrRoutingPropagationFailures()
+		return generation, err
+	}
+	if err := waitForRoutingApplyGrace(ctx, routingConfigApplyGracePeriod); err != nil {
+		metrics.GetCollector().IncrRoutingPropagationFailures()
+		return generation, err
+	}
+	return generation, nil
+}
+
+func (s *ProjectService) BeginRoutingRefresh(subdomain string) (int64, error) {
+	generation, err := s.redisService.BeginRoutingRefresh(subdomain)
+	if err != nil {
+		metrics.GetCollector().IncrRoutingRefreshFailures()
+		return 0, err
+	}
+	return generation, nil
 }
 
 func (s *ProjectService) PromoteRolloutContainer(id uint, newContainerID string) error {
@@ -361,7 +435,21 @@ func (s *ProjectService) RecreateProjectZeroDowntime(ctx context.Context, projec
 	project.ContainerID = &newID
 	project.RolloutContainerID = nil
 
-	time.Sleep(2 * time.Second)
+	logFunc(">> Waiting for routing configuration propagation...")
+	var generation int64
+	var routingErr error
+	if project.ResolveRuntimeExposure(0).WebFacing {
+		generation, routingErr = s.RefreshRouting(ctx, project.Subdomain)
+	} else {
+		generation, routingErr = s.BeginRoutingRefresh(project.Subdomain)
+	}
+	if routingErr != nil {
+		metrics.GetCollector().IncrRoutingLegacyPreserved()
+		slog.Warn("Routing propagation failed after recreation; preserving previous container", "subdomain", project.Subdomain, "generation", generation, "error", routingErr)
+		logFunc(">> Previous instance preserved because routing propagation failed.")
+		return fmt.Errorf("routing propagation failed: %w", routingErr)
+	}
+	slog.Info("Routing configuration acknowledged", "subdomain", project.Subdomain, "generation", generation)
 
 	logFunc("")
 	logFunc(">> Cleaning up legacy resources...")

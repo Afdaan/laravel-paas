@@ -42,6 +42,33 @@ func TestUpdateProjectRejectsInvalidPortBeforePersistence(t *testing.T) {
 	}
 }
 
+func TestSubdomainCacheLifecycleDuringRedeploy(t *testing.T) {
+	containerID := "active-container"
+	project := &models.Project{
+		Subdomain:        "example",
+		Status:           models.StatusRunning,
+		ContainerID:      &containerID,
+		DeploymentStatus: models.DepStatusQueued,
+	}
+
+	if !hasServingRuntime(project) {
+		t.Fatal("running project must keep serving its active container during redeploy")
+	}
+	if shouldCacheSubdomainMapping(project) {
+		t.Fatal("in-flight deployment snapshot must not repopulate the routing cache")
+	}
+
+	project.DeploymentStatus = models.DepStatusCompleted
+	if !shouldCacheSubdomainMapping(project) {
+		t.Fatal("completed deployment must be cacheable")
+	}
+
+	project.Status = models.StatusStopped
+	if hasServingRuntime(project) || shouldCacheSubdomainMapping(project) {
+		t.Fatal("stopped project must not retain a serving cache entry")
+	}
+}
+
 func TestDeleteProjectTerminatesBillingBeforeDispatch(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
 	if err != nil {

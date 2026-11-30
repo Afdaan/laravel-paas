@@ -114,6 +114,7 @@ func (w *CentralWatchdog) recoverOrphanedBuilds() {
 		models.DepStatusHealthchecking,
 		models.DepStatusMigrating,
 		models.DepStatusPromoting,
+		models.DepStatusCleanup,
 	}
 
 	projects, err := w.projectRepo.ListByDeploymentStatuses(statuses)
@@ -282,6 +283,7 @@ func (w *CentralWatchdog) checkStaleBuilds() {
 		models.DepStatusHealthchecking,
 		models.DepStatusMigrating,
 		models.DepStatusPromoting,
+		models.DepStatusCleanup,
 	}
 	projects, err := w.projectRepo.ListByDeploymentStatuses(inProgressStatuses)
 	if err != nil {

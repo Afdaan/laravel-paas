@@ -1,6 +1,7 @@
 package infrastructure
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -8,8 +9,93 @@ import (
 	"time"
 
 	"github.com/go-redis/redismock/v9"
+	"github.com/laravel-paas/shared/pkg/routingcache"
 	"github.com/redis/go-redis/v9"
 )
+
+func TestRoutingConfigGenerationLifecycle(t *testing.T) {
+	redisClient, mock := redismock.NewClientMock()
+	redisService := NewRedisServiceWithClient(redisClient)
+
+	mock.ExpectEvalSha(beginRoutingRefreshScript.Hash(), []string{
+		routingcache.DesiredGenerationKey,
+		routingcache.ProxySubdomainKey("demo"),
+		routingcache.ProjectSubdomainKey("demo"),
+		routingcache.DynamicConfigKey,
+		routingcache.DynamicConfigGenerationKey,
+	}).SetVal(int64(7))
+	generation, err := redisService.BeginRoutingRefresh("demo")
+	if err != nil || generation != 7 {
+		t.Fatalf("begin generation = %d, err = %v", generation, err)
+	}
+
+	mock.ExpectEvalSha(invalidateRoutingConfigScript.Hash(), []string{
+		routingcache.DesiredGenerationKey,
+		routingcache.DynamicConfigKey,
+		routingcache.DynamicConfigGenerationKey,
+	}).SetVal(int64(8))
+	invalidatedGeneration, err := redisService.InvalidateRoutingConfig()
+	if err != nil || invalidatedGeneration != 8 {
+		t.Fatalf("invalidated generation = %d, err = %v", invalidatedGeneration, err)
+	}
+
+	mock.ExpectGet(routingcache.DesiredGenerationKey).SetVal("8")
+	if desired, err := redisService.GetRoutingConfigGeneration(); err != nil || desired != 8 {
+		t.Fatalf("desired generation = %d, err = %v", desired, err)
+	}
+
+	configJSON := `{"http":{"routers":{}}}`
+	encodedConfig, err := json.Marshal(configJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mock.ExpectEvalSha(publishRoutingConfigScript.Hash(), []string{
+		routingcache.DesiredGenerationKey,
+		routingcache.DynamicConfigKey,
+		routingcache.DynamicConfigGenerationKey,
+	}, int64(7), int64(time.Hour/time.Millisecond), encodedConfig).SetVal(int64(0))
+	published, err := redisService.PublishRoutingConfig(7, configJSON, time.Hour)
+	if err != nil || published {
+		t.Fatalf("stale config publish = %t, err = %v", published, err)
+	}
+
+	mock.ExpectEvalSha(publishRoutingConfigScript.Hash(), []string{
+		routingcache.DesiredGenerationKey,
+		routingcache.DynamicConfigKey,
+		routingcache.DynamicConfigGenerationKey,
+	}, int64(8), int64(time.Hour/time.Millisecond), encodedConfig).SetVal(int64(1))
+	published, err = redisService.PublishRoutingConfig(8, configJSON, time.Hour)
+	if err != nil || !published {
+		t.Fatalf("publish config = %t, err = %v", published, err)
+	}
+
+	mock.ExpectMGet(
+		routingcache.DesiredGenerationKey,
+		routingcache.DynamicConfigGenerationKey,
+		routingcache.DynamicConfigKey,
+	).SetVal([]interface{}{"8", "8", string(encodedConfig)})
+	desired, cachedGeneration, cachedJSON, err := redisService.GetRoutingConfigSnapshot()
+	if err != nil || desired != 8 || cachedGeneration != 8 || cachedJSON != configJSON {
+		t.Fatalf("snapshot = (%d, %d, %q), err = %v", desired, cachedGeneration, cachedJSON, err)
+	}
+
+	mock.ExpectEvalSha(acknowledgeRoutingRefreshScript.Hash(), []string{
+		routingcache.ObservedGenerationKey,
+		routingcache.DesiredGenerationKey,
+	}, int64(8)).SetVal(int64(8))
+	if err := redisService.AcknowledgeRoutingConfigGeneration(8); err != nil {
+		t.Fatal(err)
+	}
+
+	mock.ExpectGet(routingcache.ObservedGenerationKey).SetVal("8")
+	if observed, err := redisService.GetObservedRoutingConfigGeneration(); err != nil || observed != 8 {
+		t.Fatalf("observed generation = %d, err = %v", observed, err)
+	}
+
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestReserveOrphanRecoveryWithRedis(t *testing.T) {
 	addr := os.Getenv("REDIS_TEST_ADDR")

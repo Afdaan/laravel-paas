@@ -13,7 +13,7 @@ import (
 	"github.com/laravel-paas/shared/infrastructure/nginx"
 	"github.com/laravel-paas/shared/models"
 	"github.com/laravel-paas/shared/pkg/metrics"
-	"github.com/laravel-paas/shared/pkg/traefik"
+	"github.com/laravel-paas/shared/pkg/routingcache"
 	"github.com/laravel-paas/shared/pkg/utils"
 	"gorm.io/gorm"
 )
@@ -63,7 +63,7 @@ func (s *ProjectService) GetProjectByUID(uid string) (*models.Project, error) {
 // GetBySubdomain fetches a project by its subdomain with Redis caching
 func (s *ProjectService) GetBySubdomain(subdomain string) (*models.Project, error) {
 	var project models.Project
-	cacheKey := fmt.Sprintf("project:subdomain:%s", subdomain)
+	cacheKey := routingcache.ProjectSubdomainKey(subdomain)
 
 	if err := s.redisService.GetCache(cacheKey, &project); err == nil {
 		slog.Debug("Subdomain cache hit", "subdomain", subdomain)
@@ -75,8 +75,10 @@ func (s *ProjectService) GetBySubdomain(subdomain string) (*models.Project, erro
 		return nil, err
 	}
 
-	if err := s.redisService.SetCache(cacheKey, p, 1*time.Hour); err != nil {
-		slog.Warn("Failed to cache project in Redis", "subdomain", subdomain, "error", err)
+	if shouldCacheSubdomainMapping(p) {
+		if err := s.redisService.SetCache(cacheKey, p, 1*time.Hour); err != nil {
+			slog.Warn("Failed to cache project in Redis", "subdomain", subdomain, "error", err)
+		}
 	}
 
 	return p, nil
@@ -499,7 +501,7 @@ func (s *ProjectService) UpdateProject(id uint, userID uint, role models.Role, n
 	if err := s.InvalidateSubdomainCache(project.Subdomain); err != nil {
 		slog.Warn("Failed to invalidate subdomain cache after update", "subdomain", project.Subdomain, "error", err)
 	}
-	if err := s.redisService.DeleteCache(traefik.DynamicConfigCacheKey); err != nil {
+	if _, err := s.redisService.InvalidateRoutingConfig(); err != nil {
 		slog.Warn("Failed to invalidate custom-domain routing cache after project update", "project_id", project.ID, "error", err)
 	}
 
@@ -559,12 +561,9 @@ func (s *ProjectService) RequeueDeployment(ctx context.Context, projectID uint, 
 	if s.transitionManager == nil {
 		return fmt.Errorf("transition manager not initialized")
 	}
-	_, err := s.transitionManager.RequeueDeployment(ctx, projectID, jobID, message, initialStatus...)
-	if err == nil {
-		project, _ := s.projectRepo.GetByID(projectID)
-		if project != nil {
-			_ = s.InvalidateSubdomainCache(project.Subdomain)
-		}
+	project, err := s.transitionManager.RequeueDeployment(ctx, projectID, jobID, message, initialStatus...)
+	if err == nil && project != nil && !hasServingRuntime(project) {
+		_ = s.InvalidateSubdomainCache(project.Subdomain)
 	}
 	return err
 }
@@ -574,7 +573,7 @@ func (s *ProjectService) RequeueDeploymentIfMatch(ctx context.Context, expected 
 		return fmt.Errorf("transition manager not initialized")
 	}
 	project, err := s.transitionManager.RequeueDeploymentIfMatch(ctx, expected, jobID, message, initialStatus...)
-	if err == nil {
+	if err == nil && project != nil && !hasServingRuntime(project) {
 		_ = s.InvalidateSubdomainCache(project.Subdomain)
 	}
 	return err
