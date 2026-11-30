@@ -57,6 +57,12 @@ type MetricsCollector struct {
 	cleanupRecoveredResourcesTotal int64
 	orphanResourcesTotal           int64
 
+	// Routing propagation
+	routingRefreshFailuresTotal       int64
+	routingPropagationFailuresTotal   int64
+	routingLegacyPreservedTotal       int64
+	routingPropagationDurationSeconds SumCount
+
 	// Health
 	healthcheckFailuresTotal int64
 	degradedDomainsTotal     int64
@@ -186,6 +192,22 @@ func (m *MetricsCollector) SetOrphanResources(val int64) {
 	atomic.StoreInt64(&m.orphanResourcesTotal, val)
 }
 
+func (m *MetricsCollector) IncrRoutingRefreshFailures() {
+	atomic.AddInt64(&m.routingRefreshFailuresTotal, 1)
+}
+
+func (m *MetricsCollector) IncrRoutingPropagationFailures() {
+	atomic.AddInt64(&m.routingPropagationFailuresTotal, 1)
+}
+
+func (m *MetricsCollector) IncrRoutingLegacyPreserved() {
+	atomic.AddInt64(&m.routingLegacyPreservedTotal, 1)
+}
+
+func (m *MetricsCollector) ObserveRoutingPropagationDuration(d time.Duration) {
+	m.routingPropagationDurationSeconds.Observe(d)
+}
+
 func (m *MetricsCollector) IncrHealthcheckFailures() {
 	atomic.AddInt64(&m.healthcheckFailuresTotal, 1)
 }
@@ -267,6 +289,10 @@ func PrometheusHandler() fiber.Handler {
 		writeCounterMetric(&buf, "cleanup_retries_total", "Total retried cleanup operations for disabled domains", atomic.LoadInt64(&col.cleanupRetriesTotal))
 		writeCounterMetric(&buf, "cleanup_recovered_resources_total", "Total successfully recovered orphaned resources", atomic.LoadInt64(&col.cleanupRecoveredResourcesTotal))
 		writeGaugeMetric(&buf, "orphan_resources_total", "Current orphaned resources pending recovery cleanup", atomic.LoadInt64(&col.orphanResourcesTotal))
+		writeCounterMetric(&buf, "routing_refresh_failures_total", "Total routing cache refresh failures", atomic.LoadInt64(&col.routingRefreshFailuresTotal))
+		writeCounterMetric(&buf, "routing_propagation_failures_total", "Total routing configuration acknowledgement failures", atomic.LoadInt64(&col.routingPropagationFailuresTotal))
+		writeCounterMetric(&buf, "routing_legacy_preserved_total", "Total deployments that preserved a legacy container after routing failure", atomic.LoadInt64(&col.routingLegacyPreservedTotal))
+		writeSummaryMetric(&buf, "routing_propagation_duration_seconds", "Duration of routing configuration propagation acknowledgement", atomic.LoadInt64(&col.routingPropagationDurationSeconds.SumMs), atomic.LoadInt64(&col.routingPropagationDurationSeconds.Count))
 
 		writeCounterMetric(&buf, "healthcheck_failures_total", "Total failed domain healthcheck probing executions", atomic.LoadInt64(&col.healthcheckFailuresTotal))
 		writeGaugeMetric(&buf, "degraded_domains_total", "Total custom domains currently in degraded health state", atomic.LoadInt64(&col.degradedDomainsTotal))

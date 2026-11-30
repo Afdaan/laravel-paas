@@ -17,6 +17,7 @@ import (
 	"github.com/laravel-paas/shared/infrastructure"
 	"github.com/laravel-paas/shared/models"
 	"github.com/laravel-paas/shared/pkg/metrics"
+	"github.com/laravel-paas/shared/pkg/routingcache"
 	"github.com/laravel-paas/shared/pkg/traefik"
 	"github.com/laravel-paas/shared/services/domain"
 	"gorm.io/gorm"
@@ -576,13 +577,16 @@ func (h *DomainHandler) StreamProjectEvents(c *fiber.Ctx) error {
 }
 
 func (h *DomainHandler) GetTraefikConfig(c *fiber.Ctx) error {
-	// 1. Try to get cached config from Redis
-	var cachedJSON string
-	cacheKey := traefik.DynamicConfigCacheKey
-	err := h.redisService.GetCache(cacheKey, &cachedJSON)
-	if err == nil && cachedJSON != "" {
-		c.Set(fiber.HeaderContentType, fiber.MIMEApplicationJSON)
-		return c.SendString(cachedJSON)
+	generation, cachedGeneration, cachedJSON, err := h.redisService.GetRoutingConfigSnapshot()
+	if err != nil {
+		slog.Error("Failed to read routing config snapshot", "error", err)
+		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"error": "routing_cache_unavailable"})
+	}
+
+	// 1. Reuse only a payload proven to match the current desired generation.
+	cacheKey := routingcache.DynamicConfigKey
+	if cachedJSON != "" && cachedGeneration == generation {
+		return h.sendTraefikConfig(c, cachedJSON, generation)
 	}
 
 	// 2. Cache miss: Query verified/routable custom domains from Postgres
@@ -603,7 +607,8 @@ func (h *DomainHandler) GetTraefikConfig(c *fiber.Ctx) error {
 		Find(&domains).Error
 
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": "database_error", "details": err.Error()})
+		slog.Error("Failed to build Traefik config from database", "error", err)
+		return c.Status(500).JSON(fiber.Map{"error": "database_error"})
 	}
 
 	// 3. Group domains by ProjectID
@@ -731,13 +736,43 @@ func (h *DomainHandler) GetTraefikConfig(c *fiber.Ctx) error {
 	// 5. Serialize to JSON, cache in Redis, and return response
 	respBytes, err := json.Marshal(resp)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": "serialization_error", "details": err.Error()})
+		slog.Error("Failed to serialize Traefik config", "error", err)
+		return c.Status(500).JSON(fiber.Map{"error": "serialization_error"})
 	}
 
 	cachedJSON = string(respBytes)
-	// Cache it for 24 hours, but we will explicitly invalidate it upon domain updates
-	_ = h.redisService.SetCache(cacheKey, cachedJSON, 24*time.Hour)
+	// Cache it for 24 hours, but reject the write if another refresh started
+	// while this request was querying the database.
+	if generation > 0 {
+		published, err := h.redisService.PublishRoutingConfig(generation, cachedJSON, 24*time.Hour)
+		if err != nil {
+			slog.Error("Failed to publish Traefik config", "generation", generation, "error", err)
+			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"error": "routing_cache_unavailable"})
+		}
+		if !published {
+			slog.Info("Discarding stale Traefik config generation", "generation", generation)
+			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"error": "routing_generation_changed"})
+		}
+	} else if err := h.redisService.SetCache(cacheKey, cachedJSON, 24*time.Hour); err != nil {
+		slog.Warn("Failed to cache initial Traefik config", "error", err)
+	}
 
+	return h.sendTraefikConfig(c, cachedJSON, generation)
+}
+
+func (h *DomainHandler) sendTraefikConfig(c *fiber.Ctx, configJSON string, generation int64) error {
 	c.Set(fiber.HeaderContentType, fiber.MIMEApplicationJSON)
-	return c.SendString(cachedJSON)
+	if generation > 0 {
+		c.Set(routingcache.GenerationHeader, strconv.FormatInt(generation, 10))
+	}
+	if err := c.SendString(configJSON); err != nil {
+		return err
+	}
+	if generation <= 0 {
+		return nil
+	}
+	if err := h.redisService.AcknowledgeRoutingConfigGeneration(generation); err != nil {
+		slog.Warn("Failed to acknowledge Traefik routing generation", "generation", generation, "error", err)
+	}
+	return nil
 }

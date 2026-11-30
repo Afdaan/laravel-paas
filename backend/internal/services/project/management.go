@@ -13,7 +13,7 @@ import (
 	"github.com/laravel-paas/shared/infrastructure/nginx"
 	"github.com/laravel-paas/shared/models"
 	"github.com/laravel-paas/shared/pkg/metrics"
-	"github.com/laravel-paas/shared/pkg/traefik"
+	"github.com/laravel-paas/shared/pkg/routingcache"
 	"github.com/laravel-paas/shared/pkg/utils"
 	"gorm.io/gorm"
 )
@@ -63,7 +63,7 @@ func (s *ProjectService) GetProjectByUID(uid string) (*models.Project, error) {
 // GetBySubdomain fetches a project by its subdomain with Redis caching
 func (s *ProjectService) GetBySubdomain(subdomain string) (*models.Project, error) {
 	var project models.Project
-	cacheKey := fmt.Sprintf("project:subdomain:%s", subdomain)
+	cacheKey := routingcache.ProjectSubdomainKey(subdomain)
 
 	if err := s.redisService.GetCache(cacheKey, &project); err == nil {
 		slog.Debug("Subdomain cache hit", "subdomain", subdomain)
@@ -501,7 +501,7 @@ func (s *ProjectService) UpdateProject(id uint, userID uint, role models.Role, n
 	if err := s.InvalidateSubdomainCache(project.Subdomain); err != nil {
 		slog.Warn("Failed to invalidate subdomain cache after update", "subdomain", project.Subdomain, "error", err)
 	}
-	if err := s.redisService.DeleteCache(traefik.DynamicConfigCacheKey); err != nil {
+	if _, err := s.redisService.InvalidateRoutingConfig(); err != nil {
 		slog.Warn("Failed to invalidate custom-domain routing cache after project update", "project_id", project.ID, "error", err)
 	}
 

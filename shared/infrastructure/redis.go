@@ -22,6 +22,7 @@ import (
 
 	"github.com/laravel-paas/shared/config"
 	"github.com/laravel-paas/shared/pkg/metrics"
+	"github.com/laravel-paas/shared/pkg/routingcache"
 	"github.com/laravel-paas/shared/pkg/utils"
 	"github.com/redis/go-redis/v9"
 )
@@ -303,6 +304,39 @@ if not currentNum or currentNum <= target then
 else
     return 0
 end
+`)
+	beginRoutingRefreshScript = redis.NewScript(`
+local generation = redis.call('incr', KEYS[1])
+redis.call('del', KEYS[2], KEYS[3], KEYS[4], KEYS[5])
+return generation
+`)
+	invalidateRoutingConfigScript = redis.NewScript(`
+local generation = redis.call('incr', KEYS[1])
+redis.call('del', KEYS[2], KEYS[3])
+return generation
+`)
+	publishRoutingConfigScript = redis.NewScript(`
+local generation = tonumber(ARGV[1])
+local desired = tonumber(redis.call('get', KEYS[1]) or '0')
+if generation ~= desired then
+    return 0
+end
+redis.call('psetex', KEYS[2], ARGV[2], ARGV[3])
+redis.call('psetex', KEYS[3], ARGV[2], ARGV[1])
+return 1
+`)
+	acknowledgeRoutingRefreshScript = redis.NewScript(`
+local generation = tonumber(ARGV[1])
+local desired = tonumber(redis.call('get', KEYS[2]) or '0')
+if generation > desired then
+    return redis.error_reply('routing generation exceeds desired generation')
+end
+local observed = tonumber(redis.call('get', KEYS[1]) or '0')
+if generation > observed then
+    redis.call('set', KEYS[1], generation)
+    return generation
+end
+return observed
 `)
 )
 
@@ -1067,6 +1101,165 @@ func (r *RedisService) GetString(key string) (string, error) {
 // DeleteCache deletes a key from cache
 func (r *RedisService) DeleteCache(key string) error {
 	return r.client.Del(r.ctx, key).Err()
+}
+
+// BeginRoutingRefresh atomically advances the desired config generation and
+// invalidates every cache that can retain a stale container target.
+func (r *RedisService) BeginRoutingRefresh(subdomain string) (int64, error) {
+	if strings.TrimSpace(subdomain) == "" {
+		return 0, errors.New("routing refresh requires subdomain")
+	}
+	generation, err := beginRoutingRefreshScript.Run(r.ctx, r.client, []string{
+		routingcache.DesiredGenerationKey,
+		routingcache.ProxySubdomainKey(subdomain),
+		routingcache.ProjectSubdomainKey(subdomain),
+		routingcache.DynamicConfigKey,
+		routingcache.DynamicConfigGenerationKey,
+	}).Int64()
+	if err != nil {
+		return 0, fmt.Errorf("begin routing refresh: %w", err)
+	}
+	return generation, nil
+}
+
+// InvalidateRoutingConfig advances the provider generation and atomically
+// removes the cached payload so concurrent builders cannot republish stale data.
+func (r *RedisService) InvalidateRoutingConfig() (int64, error) {
+	generation, err := invalidateRoutingConfigScript.Run(r.ctx, r.client, []string{
+		routingcache.DesiredGenerationKey,
+		routingcache.DynamicConfigKey,
+		routingcache.DynamicConfigGenerationKey,
+	}).Int64()
+	if err != nil {
+		return 0, fmt.Errorf("invalidate routing config: %w", err)
+	}
+	return generation, nil
+}
+
+// GetRoutingConfigSnapshot atomically reads the desired generation and its
+// matching cached provider payload, preventing mixed-generation cache reads.
+func (r *RedisService) GetRoutingConfigSnapshot() (int64, int64, string, error) {
+	values, err := r.client.MGet(
+		r.ctx,
+		routingcache.DesiredGenerationKey,
+		routingcache.DynamicConfigGenerationKey,
+		routingcache.DynamicConfigKey,
+	).Result()
+	if err != nil {
+		return 0, 0, "", fmt.Errorf("get routing config snapshot: %w", err)
+	}
+
+	desired, err := parseRoutingGeneration(values[0])
+	if err != nil {
+		return 0, 0, "", fmt.Errorf("parse desired routing generation: %w", err)
+	}
+	cachedGeneration, err := parseRoutingGeneration(values[1])
+	if err != nil {
+		return 0, 0, "", fmt.Errorf("parse cached routing generation: %w", err)
+	}
+
+	var configJSON string
+	if values[2] != nil {
+		switch v := values[2].(type) {
+		case string:
+			if err := json.Unmarshal([]byte(v), &configJSON); err != nil {
+				configJSON = v
+			}
+		case []byte:
+			if err := json.Unmarshal(v, &configJSON); err != nil {
+				configJSON = string(v)
+			}
+		default:
+			return 0, 0, "", fmt.Errorf("parse cached routing config: unexpected type %T", values[2])
+		}
+	}
+
+	return desired, cachedGeneration, configJSON, nil
+}
+
+func parseRoutingGeneration(value interface{}) (int64, error) {
+	if value == nil {
+		return 0, nil
+	}
+	switch v := value.(type) {
+	case string:
+		return strconv.ParseInt(v, 10, 64)
+	case []byte:
+		return strconv.ParseInt(string(v), 10, 64)
+	case int64:
+		return v, nil
+	case int:
+		return int64(v), nil
+	default:
+		return 0, fmt.Errorf("unexpected type %T", value)
+	}
+}
+
+// PublishRoutingConfig stores a provider payload only while its generation is
+// still current. A concurrent refresh rejects stale data instead of recaching it.
+func (r *RedisService) PublishRoutingConfig(generation int64, configJSON string, expiration time.Duration) (bool, error) {
+	if generation <= 0 {
+		return false, errors.New("routing config generation must be positive")
+	}
+	if expiration <= 0 {
+		return false, errors.New("routing config expiration must be positive")
+	}
+	encoded, err := json.Marshal(configJSON)
+	if err != nil {
+		return false, fmt.Errorf("encode routing config: %w", err)
+	}
+	published, err := publishRoutingConfigScript.Run(
+		r.ctx,
+		r.client,
+		[]string{
+			routingcache.DesiredGenerationKey,
+			routingcache.DynamicConfigKey,
+			routingcache.DynamicConfigGenerationKey,
+		},
+		generation,
+		expiration.Milliseconds(),
+		encoded,
+	).Int64()
+	if err != nil {
+		return false, fmt.Errorf("publish routing config: %w", err)
+	}
+	return published == 1, nil
+}
+
+func (r *RedisService) GetRoutingConfigGeneration() (int64, error) {
+	return r.getRoutingGeneration(routingcache.DesiredGenerationKey)
+}
+
+func (r *RedisService) GetObservedRoutingConfigGeneration() (int64, error) {
+	return r.getRoutingGeneration(routingcache.ObservedGenerationKey)
+}
+
+func (r *RedisService) getRoutingGeneration(key string) (int64, error) {
+	generation, err := r.client.Get(r.ctx, key).Int64()
+	if errors.Is(err, redis.Nil) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("get routing generation: %w", err)
+	}
+	return generation, nil
+}
+
+// AcknowledgeRoutingConfigGeneration records the newest config generation
+// successfully serialized for the authenticated Traefik HTTP provider.
+func (r *RedisService) AcknowledgeRoutingConfigGeneration(generation int64) error {
+	if generation <= 0 {
+		return nil
+	}
+	if _, err := acknowledgeRoutingRefreshScript.Run(
+		r.ctx,
+		r.client,
+		[]string{routingcache.ObservedGenerationKey, routingcache.DesiredGenerationKey},
+		generation,
+	).Int64(); err != nil {
+		return fmt.Errorf("acknowledge routing generation: %w", err)
+	}
+	return nil
 }
 
 const revokedJTIPrefix = "auth:revoked:"

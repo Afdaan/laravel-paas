@@ -19,6 +19,7 @@ import (
 	"github.com/laravel-paas/shared/infrastructure"
 	"github.com/laravel-paas/shared/infrastructure/docker"
 	"github.com/laravel-paas/shared/models"
+	"github.com/laravel-paas/shared/pkg/routingcache"
 	"github.com/laravel-paas/shared/pkg/utils"
 )
 
@@ -712,7 +713,7 @@ func (h *ProjectHandler) ProxyToProject(c *fiber.Ctx) error {
 	subdomain := strings.Split(host, ".")[0]
 
 	var project models.Project
-	cacheKey := fmt.Sprintf("proxy:subdomain:%s", subdomain)
+	cacheKey := routingcache.ProxySubdomainKey(subdomain)
 
 	// Helper to build target URL and preserve original request path + forwarded headers
 	buildProxyTargetAndHeaders := func(proj *models.Project) (string, error) {

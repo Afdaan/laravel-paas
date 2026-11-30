@@ -12,6 +12,7 @@ import (
 	"github.com/laravel-paas/shared/infrastructure/docker"
 	"github.com/laravel-paas/shared/infrastructure/nginx"
 	"github.com/laravel-paas/shared/models"
+	"github.com/laravel-paas/shared/pkg/routingcache"
 	"github.com/laravel-paas/shared/repositories"
 	"github.com/laravel-paas/shared/services/deployment"
 )
@@ -99,7 +100,7 @@ func (s *ProjectService) CacheSubdomainMapping(project *models.Project) error {
 	if !shouldCacheSubdomainMapping(project) {
 		return nil
 	}
-	key := fmt.Sprintf("proxy:subdomain:%s", project.Subdomain)
+	key := routingcache.ProxySubdomainKey(project.Subdomain)
 	// Cache for 1 hour, auto-refresh on access
 	return s.redisService.SetCache(key, project, 1*time.Hour)
 }
@@ -107,7 +108,7 @@ func (s *ProjectService) CacheSubdomainMapping(project *models.Project) error {
 // InvalidateSubdomainCache removes project mapping from Redis
 func (s *ProjectService) InvalidateSubdomainCache(subdomain string) error {
 	return errors.Join(
-		s.redisService.DeleteCache(fmt.Sprintf("proxy:subdomain:%s", subdomain)),
-		s.redisService.DeleteCache(fmt.Sprintf("project:subdomain:%s", subdomain)),
+		s.redisService.DeleteCache(routingcache.ProxySubdomainKey(subdomain)),
+		s.redisService.DeleteCache(routingcache.ProjectSubdomainKey(subdomain)),
 	)
 }
