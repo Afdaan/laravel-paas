@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useMemo } from 'react'
 import { toast } from 'sonner'
 import { Globe, Plus, Trash2, AlertCircle, RefreshCw, ExternalLink, Loader2, Activity, Terminal, FileText } from 'lucide-react'
 import useTranslation from '@/lib/useTranslation'
+import { isValidCustomDomain, normalizeCustomDomain } from '@/lib/customDomain'
 import { getCSRFToken, projectsAPI } from '@/services/api'
 import { CustomDomain, DomainEvent } from '@/types'
 import { Button } from '@/components/ui/button'
@@ -165,6 +166,8 @@ export function CustomDomainManager({ projectId, subdomain, projectUrl, onDomain
 
   const [isLoading, setIsLoading] = useState(true)
   const [newDomain, setNewDomain] = useState('')
+  const normalizedNewDomain = normalizeCustomDomain(newDomain)
+  const hasInvalidNewDomain = Boolean(newDomain.trim()) && !isValidCustomDomain(newDomain)
   const [isAdding, setIsAdding] = useState(false)
   const [verifyingIds, setVerifyingIds] = useState<Record<number, boolean>>({})
   const [selectedDomainId, setSelectedDomainId] = useState<number | null>(null)
@@ -402,21 +405,18 @@ export function CustomDomainManager({ projectId, subdomain, projectUrl, onDomain
     e.preventDefault()
     if (!webFacing) return
 
-    const trimmedDomain = newDomain.trim()
-    if (!trimmedDomain) return
+    if (!normalizedNewDomain) return
 
-    // Strict FQDN formatting check to prevent config injections and malformed routing records
-    const domainRegex = /^[a-zA-Z0-9.-]+$/
-    if (!domainRegex.test(trimmedDomain) || trimmedDomain.startsWith('.') || trimmedDomain.endsWith('.') || trimmedDomain.startsWith('-') || trimmedDomain.endsWith('-') || trimmedDomain.includes('..')) {
+    if (!isValidCustomDomain(normalizedNewDomain)) {
       toast.error(t('domains.errors.invalidFormat') || 'Invalid Domain Format', {
-        description: t('domains.errors.invalidCharacters') || 'Domain names can only contain letters, numbers, dots, and hyphens.'
+        description: t('domains.errors.invalidDomainHint') || 'Enter a complete domain such as app.example.com without http://, a path, wildcard, or port.'
       })
       return
     }
 
     setIsAdding(true)
     try {
-      const res = await projectsAPI.addDomain(projectId, trimmedDomain)
+      const res = await projectsAPI.addDomain(projectId, normalizedNewDomain)
       setNewDomain('')
       fetchDomains()
       onDomainsChanged?.()
@@ -661,19 +661,32 @@ export function CustomDomainManager({ projectId, subdomain, projectUrl, onDomain
 
       {webFacing ? (
         <form onSubmit={handleAddDomain} className="flex flex-col sm:flex-row gap-3">
-          <div className="relative flex-1">
-            <Globe className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground/60" />
-            <Input
-              value={newDomain}
-              onChange={(e) => setNewDomain(e.target.value)}
-              placeholder="e.g. www.my-awesome-site.com"
-              className="h-11 pl-10 text-sm bg-background/50 border-muted-foreground/20 focus:border-primary/50 transition-all rounded-xl shadow-sm"
-              disabled={isAdding}
-            />
+          <div className="flex-1">
+            <div className="relative">
+              <Globe className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground/60" />
+              <Input
+                value={newDomain}
+                onChange={(e) => setNewDomain(e.target.value)}
+                placeholder="e.g. www.my-awesome-site.com"
+                className="h-11 pl-10 text-sm bg-background/50 border-muted-foreground/20 focus:border-primary/50 transition-all rounded-xl shadow-sm"
+                disabled={isAdding}
+                aria-invalid={hasInvalidNewDomain}
+                aria-describedby={hasInvalidNewDomain ? 'custom-domain-error' : undefined}
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+              />
+            </div>
+            {hasInvalidNewDomain && (
+              <p id="custom-domain-error" className="mt-1.5 flex items-center gap-1.5 text-xs text-destructive">
+                <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                {t('domains.errors.invalidDomainHint')}
+              </p>
+            )}
           </div>
           <Button
             type="submit"
-            disabled={!newDomain.trim() || isAdding}
+            disabled={!normalizedNewDomain || hasInvalidNewDomain || isAdding}
             className="gap-2 h-11 px-6 shadow-lg shadow-primary/10 transition-all hover:scale-[1.02] rounded-xl font-semibold"
           >
             {isAdding ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}

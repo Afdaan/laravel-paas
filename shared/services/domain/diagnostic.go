@@ -57,7 +57,7 @@ func (s *DomainService) GetDomainDiagnostic(domainName string, project *models.P
 		ExpectedValue: expectedValue,
 	}
 
-	if s.IsLocalOrTestDomain(domainName) {
+	if s.ShouldBypassDomainNetworkChecks() {
 		diagnostic.IsMatch = true
 		diagnostic.Message = "Local environment DNS bypass."
 		return diagnostic, nil

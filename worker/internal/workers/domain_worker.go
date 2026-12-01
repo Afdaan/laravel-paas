@@ -191,12 +191,12 @@ func (w *DomainWorker) detectAndReconcileDrift(ctx context.Context) {
 			continue
 		}
 
-		isLocalOrTest := w.domainService.IsLocalOrTestDomain(d.Domain)
+		bypassNetworkChecks := w.domainService.ShouldBypassDomainNetworkChecks()
 
 		// 1. Check DNS Drift
 		var dnsDrift bool
 		var diag *domain.DomainDiagnostic
-		if isLocalOrTest {
+		if bypassNetworkChecks {
 			dnsDrift = false
 		} else {
 			var err error
@@ -209,7 +209,7 @@ func (w *DomainWorker) detectAndReconcileDrift(ctx context.Context) {
 		var errCode models.DomainErrorCode = models.ErrNone
 		var sslErrStr string
 
-		if isLocalOrTest {
+		if bypassNetworkChecks {
 			sslDrift = false
 		} else {
 			sslStatus, err := w.projectService.GetSSLStatus(project, d.Domain)
@@ -462,7 +462,7 @@ func (w *DomainWorker) reconcileSSLRenewals(ctx context.Context) {
 			}
 
 			d := &domains[i]
-			if w.domainService.IsLocalOrTestDomain(d.Domain) {
+			if w.domainService.ShouldBypassDomainNetworkChecks() {
 				continue
 			}
 			if d.SSLExpiresAt == nil {
@@ -508,7 +508,7 @@ func (w *DomainWorker) reconcileSSLRenewals(ctx context.Context) {
 
 func (w *DomainWorker) reconcileCleanupDomains(ctx context.Context) {
 	limit := 50
-	offset := 0
+	var lastDomainID uint
 
 	for {
 		select {
@@ -518,8 +518,12 @@ func (w *DomainWorker) reconcileCleanupDomains(ctx context.Context) {
 		}
 
 		var domains []models.CustomDomain
-		err := w.db.Where("status = ?", string(models.DomainStatusPendingCleanup)).Order("id ASC").Offset(offset).Limit(limit).Find(&domains).Error
-		if err != nil || len(domains) == 0 {
+		err := cleanupDomainCandidates(w.db, lastDomainID, limit).Find(&domains).Error
+		if err != nil {
+			slog.Error("Failed to query custom domains awaiting cleanup", "error", err)
+			break
+		}
+		if len(domains) == 0 {
 			metrics.GetCollector().SetOrphanResources(0)
 			break
 		}
@@ -565,8 +569,13 @@ func (w *DomainWorker) reconcileCleanupDomains(ctx context.Context) {
 					}
 				}
 				d.CleanupCheckpoint = "nginx_purged"
-				_ = w.db.Model(d).Update("cleanup_checkpoint", "nginx_purged")
-				_ = w.domainService.RecordEvent(d, d.Status, d.Status, "cleanup_step", "Nginx routing configuration successfully purged", "")
+				if err := w.db.Model(d).Update("cleanup_checkpoint", "nginx_purged").Error; err != nil {
+					w.handleCleanupFailure(d, token, cancelLock, fmt.Sprintf("Failed to persist Nginx cleanup checkpoint: %v", err))
+					continue
+				}
+				if err := w.domainService.RecordEvent(d, d.Status, d.Status, "cleanup_step", "Nginx routing configuration successfully purged", ""); err != nil {
+					slog.Warn("Failed to record custom domain cleanup checkpoint event", "domain_id", d.ID, "error", err)
+				}
 			}
 
 			select {
@@ -585,13 +594,22 @@ func (w *DomainWorker) reconcileCleanupDomains(ctx context.Context) {
 			if d.CleanupCheckpoint == "nginx_purged" || d.CleanupCheckpoint == "done" {
 				if d.CleanupCheckpoint == "nginx_purged" {
 					d.CleanupCheckpoint = "done"
-					_ = w.db.Model(d).Update("cleanup_checkpoint", "done")
+					if err := w.db.Model(d).Update("cleanup_checkpoint", "done").Error; err != nil {
+						w.handleCleanupFailure(d, token, cancelLock, fmt.Sprintf("Failed to persist final cleanup checkpoint: %v", err))
+						continue
+					}
 				}
-				_ = w.domainService.TransitionStateCtx(lockCtx, d, models.DomainStatusDisabled, models.ErrNone, "Domain cleanup finalized and routing purged")
-				metrics.GetCollector().IncrCleanupRecovered()
+				if err := w.domainService.TransitionStateCtx(lockCtx, d, models.DomainStatusDisabled, models.ErrNone, "Domain cleanup finalized and routing purged"); err != nil {
+					w.handleCleanupFailure(d, token, cancelLock, fmt.Sprintf("Failed to finalize domain cleanup state: %v", err))
+					continue
+				}
 
 				// Soft delete / tombstone
-				_ = w.db.Delete(d).Error
+				if err := w.db.Delete(d).Error; err != nil {
+					w.handleCleanupFailure(d, token, cancelLock, fmt.Sprintf("Failed to tombstone cleaned domain: %v", err))
+					continue
+				}
+				metrics.GetCollector().IncrCleanupRecovered()
 				_ = w.redisService.ReleaseDomainLock(d.ID, token)
 				cancelLock()
 				slog.Info("Recovery trace: Custom domain routing completely purged and tombstoned", "domain", d.Domain)
@@ -601,9 +619,21 @@ func (w *DomainWorker) reconcileCleanupDomains(ctx context.Context) {
 		if len(domains) < limit {
 			break
 		}
-		offset += limit
+		lastDomainID = domains[len(domains)-1].ID
 		time.Sleep(100 * time.Millisecond)
 	}
+}
+
+func cleanupDomainCandidates(db *gorm.DB, lastDomainID uint, limit int) *gorm.DB {
+	return db.
+		Where("(status = ?) OR (status = ? AND cleanup_checkpoint = ?)",
+			string(models.DomainStatusPendingCleanup),
+			string(models.DomainStatusDisabled),
+			"done",
+		).
+		Where("id > ?", lastDomainID).
+		Order("id ASC").
+		Limit(limit)
 }
 
 func (w *DomainWorker) handleCleanupFailure(d *models.CustomDomain, token string, cancel context.CancelFunc, errMsg string) {
