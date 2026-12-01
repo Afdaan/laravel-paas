@@ -15,8 +15,19 @@ export const initialBuildLogsState: BuildLogsState = {
   clearedCount: 0,
 }
 
+const railpackDocumentationPattern = /https?:\/\/(?:www\.)?railpack\.com(?:\/|\b)/i
+const railpackBrandPattern = /\brailpack\b/gi
+
+export const sanitizeBuildLogLines = (lines: string[]) => {
+  return lines
+    .filter(line => !railpackDocumentationPattern.test(line))
+    .map(line => line.replace(railpackBrandPattern, 'builder'))
+}
+
 export const splitLogSnapshot = (value: string) => {
-  return value.split('\n').filter((line: string) => line.trim() !== '' || line === '')
+  return sanitizeBuildLogLines(
+    value.split('\n').filter((line: string) => line.trim() !== '' || line === ''),
+  )
 }
 
 const capLogState = (state: BuildLogsState): BuildLogsState => {
@@ -122,7 +133,7 @@ export const mergeBuildLogSnapshot = (
     return state.lines.length > 0 ? state : initialBuildLogsState
   }
 
-  const snapshotLines = capSnapshotLines(snapshot.lines)
+  const snapshotLines = capSnapshotLines(sanitizeBuildLogLines(snapshot.lines))
 
   if (hasSameTail(state.lines, snapshotLines)) {
     return state
@@ -154,12 +165,13 @@ export const appendBuildLogLines = (
   state: BuildLogsState,
   lines: string[],
 ): BuildLogsState => {
-  if (lines.length === 0) {
+  const sanitizedLines = sanitizeBuildLogLines(lines)
+  if (sanitizedLines.length === 0) {
     return state
   }
 
   return capLogState({
-    lines: [...state.lines, ...lines],
+    lines: [...state.lines, ...sanitizedLines],
     clearedCount: state.clearedCount,
   })
 }

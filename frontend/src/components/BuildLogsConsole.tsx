@@ -15,6 +15,7 @@ import {
   initialBuildLogsState,
   MAX_RETAINED_BUILD_LOG_LINES,
   mergeBuildLogSnapshot,
+  sanitizeBuildLogLines,
   splitLogSnapshot,
   type BuildLogsSnapshot,
   type BuildLogsState,
@@ -161,12 +162,14 @@ const BuildLogsConsole = ({ projectId, status, project, onDeploymentEvent }: Bui
   // Limit to last 500 lines for performance
   const logLines = useMemo(() => {
     const visibleLogs = logState.clearedCount > 0 ? logState.lines.slice(logState.clearedCount) : logState.lines
-    return visibleLogs.length > 500 ? visibleLogs.slice(-500) : visibleLogs
+    const sanitizedLogs = sanitizeBuildLogLines(visibleLogs)
+    return sanitizedLogs.length > 500 ? sanitizedLogs.slice(-500) : sanitizedLogs
   }, [logState])
 
   const lineOffset = useMemo(() => {
     const visibleLogs = logState.clearedCount > 0 ? logState.lines.slice(logState.clearedCount) : logState.lines
-    return visibleLogs.length > 500 ? visibleLogs.length - 500 : 0
+    const sanitizedLogs = sanitizeBuildLogLines(visibleLogs)
+    return sanitizedLogs.length > 500 ? sanitizedLogs.length - 500 : 0
   }, [logState])
 
   const visibleEvents = useMemo(() => {
@@ -472,7 +475,7 @@ const BuildLogsConsole = ({ projectId, status, project, onDeploymentEvent }: Bui
 
   const copyToClipboard = () => {
     const visibleLogs = logState.clearedCount > 0 ? logState.lines.slice(logState.clearedCount) : logState.lines
-    navigator.clipboard.writeText(visibleLogs.join('\n'))
+    navigator.clipboard.writeText(sanitizeBuildLogLines(visibleLogs).join('\n'))
     toast.success(t('common.copySuccess'))
   }
 

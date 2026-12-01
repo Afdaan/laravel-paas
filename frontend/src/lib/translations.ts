@@ -744,7 +744,7 @@ export const translations = {
         startUnavailable: "Start endpoint is unavailable. Please restart backend and try again.",
         updatePHPConfirm: "Update PHP to version {{version}}?",
         buildLogs: "Build Logs",
-        streamingLogs: "Streaming logs from railpack build...",
+        streamingLogs: "Streaming build logs...",
       },
       provisioning: {
         eyebrow: "Deployment status",
@@ -2931,7 +2931,7 @@ export const translations = {
         startUnavailable: "Endpoint start belum tersedia. Restart backend lalu coba lagi.",
         updatePHPConfirm: "Update PHP ke versi {{version}}?",
         buildLogs: "Build Logs",
-        streamingLogs: "Streaming log dari railpack build...",
+        streamingLogs: "Streaming build log...",
       },
       provisioning: {
         eyebrow: "Status deployment",

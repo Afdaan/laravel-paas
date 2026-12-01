@@ -35,6 +35,11 @@ func TestRedactInfrastructureDetails(t *testing.T) {
 	if strings.Contains(redactedCustom, "custom-postgres-container") {
 		t.Error("Expected custom Postgres container name to be redacted")
 	}
+
+	branded := RedactInfrastructureDetails("Railpack failed after RAILPACK setup; Nixpacks fallback failed", nil)
+	if strings.Contains(strings.ToLower(branded), "railpack") || strings.Contains(strings.ToLower(branded), "nixpacks") {
+		t.Fatalf("build engine branding leaked: %q", branded)
+	}
 }
 
 func TestMigrationSchemaConflict(t *testing.T) {

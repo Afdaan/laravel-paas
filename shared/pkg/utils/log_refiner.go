@@ -29,6 +29,8 @@ type logTransformation struct {
 	replacement string
 }
 
+var railpackBrandPattern = regexp.MustCompile(`(?i)\brailpack\b`)
+
 // NewLogRefiner creates a new LogRefiner.
 func NewLogRefiner(w io.Writer) *LogRefiner {
 	return &LogRefiner{
@@ -36,6 +38,7 @@ func NewLogRefiner(w io.Writer) *LogRefiner {
 		hidePatterns: []*regexp.Regexp{
 			regexp.MustCompile(`^(?:#\d+\s+[0-9.]+\s*)?INFO\s+(?:\d+\s+)?cache (imports|exports):\s*\[\s*\]\s*$`),
 			regexp.MustCompile("(?i)(the [`']?railpack\\.json[`']? format is still evolving|customize https://railpack\\.com/config/excluding-files|applying default exclude patterns)"),
+			regexp.MustCompile(`(?i)https?://(?:www\.)?railpack\.com(?:/|\b)`),
 			regexp.MustCompile(`^(Deploy|Starting Docker Build\.\.\.)$`),
 			regexp.MustCompile(`^[|│]?\s*(Run:|docker run\b.*)\s*[|│]?$`),
 			regexp.MustCompile(`^[|│](?:\s*[|│])*$`),
@@ -270,6 +273,8 @@ func (r *LogRefiner) write(p []byte) (n int, err error) {
 				if cleanedLine == "" {
 					continue
 				}
+
+				cleanedLine = railpackBrandPattern.ReplaceAllString(cleanedLine, "builder")
 
 				if isStatus {
 					if cleanedLine == r.lastStep {
