@@ -120,10 +120,9 @@ func (s *DomainService) VerifyDomain(ctx context.Context, domainID uint, project
 
 	dnsVerified := false
 
-	isLocalEnv := s.cfg.AppMode == "local"
-	isTestDomain := strings.HasSuffix(domain.Domain, ".localhost") || strings.HasSuffix(domain.Domain, ".local") || strings.HasSuffix(domain.Domain, ".test")
+	isLocalEnv := shouldBypassDomainNetworkChecks(s.cfg.AppMode)
 
-	if isLocalEnv || isTestDomain {
+	if isLocalEnv {
 		dnsVerified = true
 	} else {
 		cname, err := resolver.LookupCNAME(ctx, domain.Domain)
@@ -196,7 +195,7 @@ func (s *DomainService) VerifyDomain(ctx context.Context, domainID uint, project
 		if _, err := s.projectService.SyncProjectNginxFrom(project, "domain_verify"); err != nil {
 			_ = s.TransitionStateCtx(lockCtx, &domain, models.DomainStatusDegraded, models.ErrNginxReloadFailed, fmt.Sprintf("Nginx configuration sync failed: %v", err))
 		} else {
-			if isLocalEnv || isTestDomain {
+			if isLocalEnv {
 				domain.ProvisioningCheckpoint = "completed"
 				domain.SSLStatus = "active"
 				now := time.Now()
@@ -280,7 +279,7 @@ func (s *DomainService) CheckAppHealth(ctx context.Context, domainID, projectID 
 		return
 	}
 
-	if s.IsLocalOrTestDomain(domain.Domain) {
+	if shouldBypassDomainNetworkChecks(s.cfg.AppMode) {
 		updates["health_status"] = models.DomainHealthHealthy
 		updates["latency_ms"] = int64(0)
 		updates["layer1_dns_reachable"] = true
@@ -698,9 +697,10 @@ func (s *DomainService) pollSSLStatusRealtime(ctx context.Context, domainID uint
 	}
 }
 
-// IsLocalOrTestDomain returns true if the environment is configured as local or if the domain is a local test domain.
-func (s *DomainService) IsLocalOrTestDomain(domainName string) bool {
-	isLocalEnv := s.cfg.AppMode == "local"
-	isTestDomain := strings.HasSuffix(domainName, ".localhost") || strings.HasSuffix(domainName, ".local") || strings.HasSuffix(domainName, ".test")
-	return isLocalEnv || isTestDomain
+func shouldBypassDomainNetworkChecks(appMode string) bool {
+	return appMode == "local"
+}
+
+func (s *DomainService) ShouldBypassDomainNetworkChecks() bool {
+	return shouldBypassDomainNetworkChecks(s.cfg.AppMode)
 }

@@ -2,6 +2,7 @@ package domain
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -11,22 +12,14 @@ import (
 	"github.com/laravel-paas/shared/models"
 	"github.com/laravel-paas/shared/pkg/metrics"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // AddDomain adds a new custom domain for a project
 func (s *DomainService) AddDomain(projectID uint, domainName string) (*models.CustomDomain, error) {
-	domainName = strings.ToLower(strings.TrimSpace(domainName))
-
-	// RFC 1035 / RFC 1123 compliant FQDN character verification to prevent shell/config injection.
-	// Only permit lowercase letters, numbers, dots, and hyphens.
-	for _, char := range domainName {
-		if !((char >= 'a' && char <= 'z') || (char >= '0' && char <= '9') || char == '.' || char == '-') {
-			return nil, apperr.New(400, "INVALID_DOMAIN", "Invalid domain format. Domain can only contain letters, numbers, dots, and hyphens.")
-		}
-	}
-
-	if domainName == "" || strings.HasPrefix(domainName, ".") || strings.HasSuffix(domainName, ".") || strings.HasPrefix(domainName, "-") || strings.HasSuffix(domainName, "-") || strings.Contains(domainName, "..") {
-		return nil, apperr.New(400, "INVALID_DOMAIN", "Invalid domain format")
+	domainName, err := normalizeCustomDomain(domainName)
+	if err != nil {
+		return nil, err
 	}
 
 	token, err := s.redisService.AcquireProjectDomainLock(projectID, 15*time.Second)
@@ -37,46 +30,8 @@ func (s *DomainService) AddDomain(projectID uint, domainName string) (*models.Cu
 		_ = s.redisService.ReleaseProjectDomainLock(projectID, token)
 	}()
 
-	// Enforce custom domains limit per project
-	var currentDomainsCount int64
-	s.db.Model(&models.CustomDomain{}).Where("project_id = ? AND status NOT IN (?)", projectID, []string{string(models.DomainStatusPendingCleanup), string(models.DomainStatusDisabled)}).Count(&currentDomainsCount)
-
-	maxDomains := 3
-	var setting models.Setting
-	if err := s.db.Where("setting_key = ?", models.SettingMaxDomainsPerProject).First(&setting).Error; err == nil {
-		if val, err := strconv.Atoi(setting.Value); err == nil {
-			maxDomains = val
-		}
-	}
-
-	if currentDomainsCount >= int64(maxDomains) {
-		return nil, apperr.New(400, "DOMAIN_LIMIT_REACHED", fmt.Sprintf("You have reached the maximum limit of %d domains for this project", maxDomains))
-	}
-
-	var count int64
-	s.db.Model(&models.CustomDomain{}).Where("domain = ? AND status != ?", domainName, string(models.DomainStatusPendingCleanup)).Count(&count)
-	if count > 0 {
-		return nil, apperr.New(409, "DNS_CONFLICT", "Domain is already registered to another project")
-	}
-
-	// Safely hard-delete any legacy/soft-deleted or pending_cleanup rows with this domain to avoid Postgres unique constraint violations on create
-	if err := s.db.Unscoped().Where("domain = ?", domainName).Delete(&models.CustomDomain{}).Error; err != nil {
-		return nil, err
-	}
-
-	domain := &models.CustomDomain{
-		ProjectID:    projectID,
-		Domain:       domainName,
-		IsPrimary:    currentDomainsCount == 0,
-		Status:       models.DomainStatusPending,
-		HealthStatus: models.DomainHealthUnknown,
-	}
-
-	if err := s.db.Create(domain).Error; err != nil {
-		// Catch unique key constraint violation error as a fallback safety check
-		if strings.Contains(err.Error(), "duplicate key") || strings.Contains(err.Error(), "23505") || strings.Contains(err.Error(), "uni_custom_domains_domain") {
-			return nil, apperr.New(409, "DNS_CONFLICT", "Domain is already registered to another project")
-		}
+	domain, err := s.createDomainRecord(projectID, domainName)
+	if err != nil {
 		return nil, err
 	}
 
@@ -91,6 +46,152 @@ func (s *DomainService) AddDomain(projectID uint, domainName string) (*models.Cu
 	_ = s.RecordEvent(domain, models.DomainStatusPending, models.DomainStatusPending, "domain_registered", fmt.Sprintf("Custom domain %s registered to project %s", domainName, projectName), "")
 
 	return domain, nil
+}
+
+func (s *DomainService) createDomainRecord(projectID uint, domainName string) (*models.CustomDomain, error) {
+	var domain *models.CustomDomain
+
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		if err := lockCustomDomainName(tx, domainName); err != nil {
+			return err
+		}
+
+		projectQuery := tx.Select("id")
+		if tx.Dialector.Name() == "postgres" {
+			projectQuery = projectQuery.Clauses(clause.Locking{Strength: "UPDATE"})
+		}
+		if err := projectQuery.First(&models.Project{}, projectID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return apperr.New(404, "PROJECT_NOT_FOUND", "Project not found")
+			}
+			return err
+		}
+
+		var currentDomainsCount int64
+		if err := tx.Model(&models.CustomDomain{}).
+			Where("project_id = ? AND status NOT IN (?)", projectID, []string{string(models.DomainStatusPendingCleanup), string(models.DomainStatusDisabled)}).
+			Count(&currentDomainsCount).Error; err != nil {
+			return err
+		}
+
+		maxDomains := 3
+		var setting models.Setting
+		if err := tx.Where("setting_key = ?", models.SettingMaxDomainsPerProject).First(&setting).Error; err != nil {
+			if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+		} else if value, err := strconv.Atoi(setting.Value); err == nil {
+			maxDomains = value
+		}
+
+		if currentDomainsCount >= int64(maxDomains) {
+			return apperr.New(400, "DOMAIN_LIMIT_REACHED", fmt.Sprintf("You have reached the maximum limit of %d domains for this project", maxDomains))
+		}
+
+		var existing models.CustomDomain
+		err := tx.Unscoped().Where("domain = ?", domainName).First(&existing).Error
+		switch {
+		case err == nil && existing.DeletedAt.Valid && existing.Status == models.DomainStatusDisabled && existing.CleanupCheckpoint == "done":
+			result := tx.Unscoped().Where(
+				"id = ? AND deleted_at IS NOT NULL AND status = ? AND cleanup_checkpoint = ?",
+				existing.ID,
+				models.DomainStatusDisabled,
+				"done",
+			).Delete(&models.CustomDomain{})
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != 1 {
+				return apperr.New(409, "DOMAIN_CLEANUP_PENDING", "Domain cleanup is still in progress. Please try again shortly")
+			}
+		case err == nil && (existing.Status == models.DomainStatusPendingCleanup || existing.Status == models.DomainStatusDisabled || existing.DeletedAt.Valid):
+			return apperr.New(409, "DOMAIN_CLEANUP_PENDING", "Domain cleanup is still in progress. Please try again shortly")
+		case err == nil:
+			return apperr.New(409, "DNS_CONFLICT", "Domain is already registered to another project")
+		case !errors.Is(err, gorm.ErrRecordNotFound):
+			return err
+		}
+
+		domain = &models.CustomDomain{
+			ProjectID:    projectID,
+			Domain:       domainName,
+			IsPrimary:    currentDomainsCount == 0,
+			Status:       models.DomainStatusPending,
+			HealthStatus: models.DomainHealthUnknown,
+		}
+
+		if err := tx.Create(domain).Error; err != nil {
+			if isDomainUniqueConstraintError(err) {
+				return apperr.New(409, "DNS_CONFLICT", "Domain is already registered to another project")
+			}
+			return err
+		}
+
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return domain, nil
+}
+
+func lockCustomDomainName(tx *gorm.DB, domainName string) error {
+	if tx.Dialector.Name() != "postgres" {
+		return nil
+	}
+
+	return tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", domainName).Error
+}
+
+func isDomainUniqueConstraintError(err error) bool {
+	return errors.Is(err, gorm.ErrDuplicatedKey) ||
+		strings.Contains(err.Error(), "duplicate key") ||
+		strings.Contains(err.Error(), "23505") ||
+		strings.Contains(err.Error(), "uni_custom_domains_domain")
+}
+
+func normalizeCustomDomain(rawDomain string) (string, error) {
+	domainName := strings.ToLower(strings.TrimSpace(rawDomain))
+	if len(domainName) == 0 || len(domainName) > 253 {
+		return "", invalidCustomDomainError()
+	}
+
+	labels := strings.Split(domainName, ".")
+	if len(labels) < 2 {
+		return "", invalidCustomDomainError()
+	}
+
+	for _, label := range labels {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return "", invalidCustomDomainError()
+		}
+
+		for i := 0; i < len(label); i++ {
+			char := label[i]
+			if (char < 'a' || char > 'z') && (char < '0' || char > '9') && char != '-' {
+				return "", invalidCustomDomainError()
+			}
+		}
+	}
+
+	lastLabel := labels[len(labels)-1]
+	allNumeric := true
+	for i := 0; i < len(lastLabel); i++ {
+		if lastLabel[i] < '0' || lastLabel[i] > '9' {
+			allNumeric = false
+			break
+		}
+	}
+	if allNumeric {
+		return "", invalidCustomDomainError()
+	}
+
+	return domainName, nil
+}
+
+func invalidCustomDomainError() error {
+	return apperr.New(400, "INVALID_DOMAIN", "Enter a complete domain such as app.example.com without a scheme, path, wildcard, or port")
 }
 
 // RemoveDomain safely removes a custom domain with distributed locking and Nginx config cleanup.
@@ -118,11 +219,14 @@ func (s *DomainService) RemoveDomain(domainID uint, projectID uint) error {
 
 		if wasPrimary {
 			var nextDomain models.CustomDomain
-			if errNext := tx.Where("project_id = ? AND id != ? AND status NOT IN (?)", projectID, domain.ID, []string{string(models.DomainStatusPendingCleanup), string(models.DomainStatusDisabled)}).Order("created_at ASC").First(&nextDomain).Error; errNext == nil {
+			errNext := tx.Where("project_id = ? AND id != ? AND status NOT IN (?)", projectID, domain.ID, []string{string(models.DomainStatusPendingCleanup), string(models.DomainStatusDisabled)}).Order("created_at ASC").First(&nextDomain).Error
+			if errNext == nil {
 				nextDomain.IsPrimary = true
 				if errSave := tx.Save(&nextDomain).Error; errSave != nil {
 					return errSave
 				}
+			} else if !errors.Is(errNext, gorm.ErrRecordNotFound) {
+				return errNext
 			}
 		}
 		return nil
@@ -131,7 +235,9 @@ func (s *DomainService) RemoveDomain(domainID uint, projectID uint) error {
 		return errTx
 	}
 
-	_ = s.TransitionState(&domain, models.DomainStatusPendingCleanup, models.ErrNone, "Domain scheduled for deletion")
+	if err := s.TransitionState(&domain, models.DomainStatusPendingCleanup, models.ErrNone, "Domain scheduled for deletion"); err != nil {
+		return err
+	}
 
 	project, err := s.projectRepo.GetByID(projectID)
 	if err == nil {
