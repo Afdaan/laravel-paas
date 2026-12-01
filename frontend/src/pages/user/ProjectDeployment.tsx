@@ -24,7 +24,7 @@ import type { DeploymentEvent, Project } from '@/types'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
-import { Spinner } from '@/components/ui/spinner'
+import { LoadingState, Spinner } from '@/components/ui/spinner'
 import { siGithub, siGitlab } from 'simple-icons'
 import { Tooltip } from '@base-ui/react/tooltip'
 import { cn } from '@/lib/utils'
@@ -603,12 +603,10 @@ export default function ProjectDeployment() {
   // --- Loading ---
   if (isLoading) {
     return (
-      <div className="flex min-h-[calc(100dvh-12rem)] items-center justify-center" role="status" aria-live="polite">
-        <div className="flex items-center gap-3 text-sm font-medium text-muted-foreground">
-          <Spinner className="size-5" />
-          {t('projectDetail.provisioning.loading')}
-        </div>
-      </div>
+      <LoadingState
+        label={t('projectDetail.provisioning.loading')}
+        className="min-h-[calc(100dvh-12rem)]"
+      />
     )
   }
 

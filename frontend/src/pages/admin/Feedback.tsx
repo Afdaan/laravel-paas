@@ -13,7 +13,6 @@ import {
   AlertTriangle,
   Lightbulb,
   Search,
-  Loader2
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -22,6 +21,7 @@ import { Badge } from '@/components/ui/badge'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import useTranslation from '../../lib/useTranslation'
 import ConfirmationModal from '../../components/ConfirmationModal'
+import { LoadingState } from '@/components/ui/spinner'
 
 interface FeedbackUser {
   name: string;
@@ -176,10 +176,7 @@ const AdminFeedback = () => {
       </Card>
 
       {isLoading ? (
-        <div className="flex flex-col items-center justify-center h-80 gap-6">
-          <Loader2 className="w-12 h-12 text-primary animate-spin" />
-          <p className="text-muted-foreground text-xs font-bold uppercase tracking-widest animate-pulse">{t('admin.feedback.syncing')}</p>
-        </div>
+        <LoadingState label={t('admin.feedback.syncing')} className="h-80" />
       ) : (!feedback || feedback.length === 0) ? (
         <Card className="py-24 flex flex-col items-center justify-center text-center">
           <div className="w-20 h-20 bg-muted/50 rounded-full flex items-center justify-center mb-6">

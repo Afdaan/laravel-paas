@@ -11,6 +11,7 @@ import {
   Lock
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { LoadingState } from '@/components/ui/spinner'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -382,10 +383,7 @@ export function UserSettings() {
 
                 {/* installations display or Action button */}
                 {isGithubLoading ? (
-                  <div className="flex flex-col items-center justify-center py-10 gap-3 text-muted-foreground">
-                    <Loader2 className="w-8 h-8 animate-spin text-primary" />
-                    <p className="text-xs">Loading connected installations...</p>
-                  </div>
+                  <LoadingState label={t('common.loading')} className="py-10" />
                 ) : installations.length > 0 ? (
                   <div className="space-y-4">
                     <h4 className="text-xs font-bold uppercase tracking-widest text-muted-foreground">{t('user.settings.authorizedAccounts')}</h4>

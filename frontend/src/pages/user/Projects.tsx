@@ -11,7 +11,6 @@ import {
   Globe,
   Cpu,
   ArrowRight,
-  Loader2,
   CalendarDays
 } from 'lucide-react'
 import useTranslation from '../../lib/useTranslation'
@@ -27,6 +26,7 @@ import { RestartButton } from '../../components/project/RestartButton'
 import { getEngineDisplayName } from '../../components/database-studio/utils'
 import { DEFAULT_RUNTIME_VERSIONS, getDisplayedFramework } from '../../lib/runtimes'
 import { Project } from '../../types'
+import { LoadingState } from '@/components/ui/spinner'
 
 const getFrameworkLabel = (framework?: string, fallback?: string) => {
   if (!framework || framework === 'Other') return fallback || ''
@@ -356,10 +356,7 @@ const UserProjects = () => {
 
       {/* Grid Architecture */}
       {isLoading ? (
-        <div className="flex flex-col items-center justify-center py-40 gap-6 opacity-80">
-          <Loader2 className="w-12 h-12 text-primary animate-spin" />
-          <p className="text-xs font-bold uppercase tracking-widest text-muted-foreground animate-pulse">{t('dashboard.loadingProjects')}</p>
-        </div>
+        <LoadingState label={t('dashboard.loadingProjects')} className="py-32" />
       ) : (!projects || projects.length === 0) ? (
         <Card className="p-24 text-center flex flex-col items-center max-w-xl mx-auto border-dashed">
           <div className="w-20 h-20 bg-muted rounded-full flex items-center justify-center mb-6">

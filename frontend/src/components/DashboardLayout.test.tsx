@@ -3,7 +3,7 @@ import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/re
 import { act } from 'react'
 import { MemoryRouter, Routes, Route } from 'react-router-dom'
 import DashboardLayout from './DashboardLayout'
-import { billingAPI } from '../services/api'
+import { billingAPI, projectsAPI } from '../services/api'
 
 vi.mock('@/lib/usePolling', () => ({ usePolling: vi.fn() }))
 
@@ -58,6 +58,7 @@ describe('DashboardLayout mobile drawer', () => {
           <Route path="/" element={<DashboardLayout />}>
             <Route path="dashboard" element={<div data-testid="outlet">Outlet</div>} />
             <Route path="billing" element={<div data-testid="billing-outlet">Billing</div>} />
+          <Route path="projects/:uid" element={<div data-testid="project-outlet">Project</div>} />
           </Route>
         </Routes>
       </MemoryRouter>,
@@ -139,5 +140,24 @@ describe('DashboardLayout mobile drawer', () => {
     await act(async () => Promise.resolve())
     expect(overviewSpy).not.toHaveBeenCalled()
     expect(statusSpy).not.toHaveBeenCalled()
+  })
+
+  it('does not expose the project uid while the switcher is loading', async () => {
+    let resolveProject!: (value: unknown) => void
+    vi.spyOn(projectsAPI, 'get').mockReturnValue(new Promise((resolve) => {
+      resolveProject = resolve
+    }) as never)
+    vi.spyOn(projectsAPI, 'listOwn').mockResolvedValue({ data: { data: [] } } as never)
+
+    renderLayout('/projects/k8TSGJQ7mg')
+
+    expect(screen.queryByText('k8TSGJQ7mg')).not.toBeInTheDocument()
+    expect(screen.getByLabelText('common.loading')).toBeInTheDocument()
+
+    await act(async () => resolveProject({
+      data: { id: 1, uid: 'k8TSGJQ7mg', name: 'Customer Portal', status: 'running' },
+    }))
+
+    expect(await screen.findByText('Customer Portal')).toBeInTheDocument()
   })
 })

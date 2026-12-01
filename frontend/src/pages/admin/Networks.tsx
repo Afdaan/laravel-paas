@@ -7,7 +7,6 @@ import {
   Share2,
   MoreHorizontal,
   Globe,
-  Loader2,
   ChevronLeft,
   ChevronRight,
   ChevronsLeft,
@@ -26,6 +25,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { Input } from '@/components/ui/input'
 import { toast } from 'sonner'
 import { usePaginationScroll } from '@/lib/usePaginationScroll'
+import { LoadingState } from '@/components/ui/spinner'
 
 interface NetworkData {
   id: string;
@@ -94,10 +94,7 @@ const AdminNetworks = () => {
 
   if (isLoading && (!data?.networks || data.networks.length === 0)) {
     return (
-      <div className="flex flex-col items-center justify-center h-[60vh] gap-6">
-        <Loader2 className="w-12 h-12 text-primary animate-spin" />
-        <p className="text-muted-foreground text-xs font-bold uppercase tracking-widest animate-pulse">{t('common.loading')}</p>
-      </div>
+      <LoadingState label={t('common.loading')} className="h-[60vh]" />
     )
   }
 

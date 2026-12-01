@@ -27,6 +27,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { LoadingState } from '@/components/ui/spinner'
 export interface DockerContainer {
   id: string;
   names: string[];
@@ -132,10 +133,7 @@ const AdminDashboard = () => {
 
   if (isLoading && !data.system) {
     return (
-      <div className="min-h-[60vh] flex flex-col items-center justify-center gap-4">
-        <RefreshCw className="w-6 h-6 animate-spin text-primary" />
-        <p className="text-muted-foreground font-medium uppercase tracking-wider text-[10px] animate-pulse">{t('common.loading')}</p>
-      </div>
+      <LoadingState label={t('common.loading')} className="min-h-[60vh]" />
     )
   }
 

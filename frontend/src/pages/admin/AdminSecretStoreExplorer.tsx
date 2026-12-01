@@ -3,7 +3,6 @@ import { toast } from 'sonner'
 import { secretStoreAPI } from '@/services/api'
 import {
   FolderKey,
-  Loader2,
   Search,
   User,
   Activity
@@ -14,6 +13,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Badge } from '@/components/ui/badge'
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { LoadingState } from '@/components/ui/spinner'
 
 interface AdminSecretStore {
   id: number
@@ -159,9 +159,7 @@ export default function AdminSecretStoreExplorer() {
         {/* Containers Tab */}
         <TabsContent value="stores" className="mt-4 outline-none">
           {isLoading ? (
-            <div className="flex justify-center py-20">
-              <Loader2 className="w-8 h-8 animate-spin text-primary/50" />
-            </div>
+            <LoadingState label={t('common.loading')} className="py-20" />
           ) : filteredStores.length === 0 ? (
             <div className="text-center py-20 border border-dashed border-border/50 rounded-lg text-xs text-muted-foreground">
               No credential containers match your search query.
@@ -234,9 +232,7 @@ export default function AdminSecretStoreExplorer() {
         {/* Logs Tab */}
         <TabsContent value="logs" className="mt-4 outline-none">
           {isLoading ? (
-            <div className="flex justify-center py-20">
-              <Loader2 className="w-8 h-8 animate-spin text-primary/50" />
-            </div>
+            <LoadingState label={t('common.loading')} className="py-20" />
           ) : filteredLogs.length === 0 ? (
             <div className="text-center py-20 border border-dashed border-border/50 rounded-lg text-xs text-muted-foreground">
               No audit logs match your search query.

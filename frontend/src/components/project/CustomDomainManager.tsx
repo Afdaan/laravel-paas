@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useMemo } from 'react'
 import { toast } from 'sonner'
-import { Globe, Plus, Trash2, AlertCircle, RefreshCw, ExternalLink, Loader2, Activity, Terminal, FileText } from 'lucide-react'
+import { Globe, Plus, Trash2, AlertCircle, RefreshCw, ExternalLink, Activity, Terminal, FileText } from 'lucide-react'
 import useTranslation from '@/lib/useTranslation'
 import { isValidCustomDomain, normalizeCustomDomain } from '@/lib/customDomain'
 import { getCSRFToken, projectsAPI } from '@/services/api'
@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Card, CardContent } from '@/components/ui/card'
+import { LoadingState } from '@/components/ui/spinner'
 import { Badge } from '@/components/ui/badge'
 import {
   Dialog,
@@ -633,10 +634,7 @@ export function CustomDomainManager({ projectId, subdomain, projectUrl, onDomain
           </DialogHeader>
           <div className="flex-1 overflow-y-auto p-6 space-y-4">
             {eventsModal.isLoading ? (
-              <div className="flex flex-col items-center justify-center py-20 gap-3">
-                <Loader2 className="w-8 h-8 text-primary animate-spin" />
-                <span className="text-xs text-muted-foreground font-semibold uppercase tracking-wider">{t('common.loading')}</span>
-              </div>
+              <LoadingState label={t('common.loading')} className="py-20" />
             ) : eventsModal.events.length === 0 ? (
               <div className="text-center py-16 bg-muted/10 rounded-2xl border border-dashed border-border text-muted-foreground/60 text-xs">
                 {t('domains.events.noEvents') || 'No audit events logged yet.'}
@@ -701,9 +699,7 @@ export function CustomDomainManager({ projectId, subdomain, projectUrl, onDomain
       )}
 
       {isLoading ? (
-        <div className="flex justify-center p-8">
-          <RefreshCw className="w-6 h-6 animate-spin text-primary/40" />
-        </div>
+        <LoadingState label={t('common.loading')} className="py-8" />
       ) : domains.length > 0 ? (
         <div className="space-y-3">
           {domains.map((domain) => {

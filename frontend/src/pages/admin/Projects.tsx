@@ -30,6 +30,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { LoadingState } from '@/components/ui/spinner'
 import { Badge } from '@/components/ui/badge'
 import { Card } from '@/components/ui/card'
 import { Progress, ProgressTrack, ProgressIndicator } from '@/components/ui/progress'
@@ -253,8 +254,8 @@ const AdminProjects = () => {
             <TableBody>
               {isLoading ? (
                 <TableRow>
-                  <TableCell colSpan={6} className="h-32 text-center text-muted-foreground font-medium uppercase tracking-widest text-xs">
-                    {t('common.loading')}
+                  <TableCell colSpan={6} className="p-0">
+                    <LoadingState label={t('common.loading')} className="h-32" />
                   </TableCell>
                 </TableRow>
               ) : (!projects || projects.length === 0) ? (

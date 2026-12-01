@@ -22,6 +22,7 @@ import { Input } from '@/components/ui/input'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Card, CardContent, CardFooter, CardHeader } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
+import { LoadingState } from '@/components/ui/spinner'
 import {
   Select,
   SelectContent,
@@ -156,11 +157,8 @@ const AdminDatabases = () => {
             <TableBody>
               {isLoading ? (
                 <TableRow className="border-border/50">
-                  <TableCell colSpan={6} className="h-64 text-center">
-                    <div className="flex flex-col items-center justify-center gap-4 opacity-30">
-                      <RefreshCw className="w-10 h-10 animate-spin" />
-                      <span className="text-[10px] font-bold uppercase tracking-[0.3em]">{t('common.loading')}</span>
-                    </div>
+                  <TableCell colSpan={6} className="p-0">
+                    <LoadingState label={t('common.loading')} className="h-64" />
                   </TableCell>
                 </TableRow>
               ) : paginatedDatabases.length === 0 ? (
