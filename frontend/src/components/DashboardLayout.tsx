@@ -40,6 +40,7 @@ import { useTheme } from './ThemeProvider'
 import { Button } from '@/components/ui/button'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { LoadingState } from '@/components/ui/spinner'
+import { Skeleton } from '@/components/ui/skeleton'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -258,6 +259,7 @@ function DashboardLayout({ isAdmin = false }: DashboardLayoutProps) {
   const [projects, setProjects] = useState<Project[]>([])
   const [currentProject, setCurrentProject] = useState<Project | null>(null)
   const [isProjectsLoading, setIsProjectsLoading] = useState(false)
+  const [projectsLoadFailed, setProjectsLoadFailed] = useState(false)
 
   useEffect(() => {
     localStorage.setItem('paas-sidebar-collapsed', String(isSidebarCollapsed))
@@ -371,7 +373,8 @@ function DashboardLayout({ isAdmin = false }: DashboardLayoutProps) {
     }
   }, [isDragging])
   const activeProject = useMemo(
-    () => projects.find((project) => project.uid === activeProjectUID || String(project.id) === activeProjectUID) || currentProject,
+    () => projects.find((project) => project.uid === activeProjectUID || String(project.id) === activeProjectUID)
+      || (currentProject?.uid === activeProjectUID || String(currentProject?.id) === activeProjectUID ? currentProject : null),
     [projects, currentProject, activeProjectUID]
   )
 
@@ -379,11 +382,13 @@ function DashboardLayout({ isAdmin = false }: DashboardLayoutProps) {
     if (!showProjectSwitcher || !activeProjectUID) {
       setCurrentProject(null)
       setProjects([])
+      setProjectsLoadFailed(false)
       return
     }
 
     let isMounted = true
     setIsProjectsLoading(true)
+    setProjectsLoadFailed(false)
 
     const loadProjects = async () => {
       try {
@@ -413,6 +418,7 @@ function DashboardLayout({ isAdmin = false }: DashboardLayoutProps) {
         if (isMounted) {
           setCurrentProject(null)
           setProjects([])
+          setProjectsLoadFailed(true)
         }
       } finally {
         if (isMounted) setIsProjectsLoading(false)
@@ -753,18 +759,38 @@ function DashboardLayout({ isAdmin = false }: DashboardLayoutProps) {
              {showProjectSwitcher && (
                <DropdownMenu>
                  <DropdownMenuTrigger className="group flex h-11 min-w-0 max-w-[380px] items-center gap-3 rounded-lg border border-border bg-card px-3.5 py-2 text-left shadow-sm transition-colors hover:bg-muted/60 focus:outline-none focus:ring-2 focus:ring-primary/20">
-                   <FrameworkIcon framework={getDisplayedFramework(activeProject)} variant="compact" className="h-8 w-8 shrink-0" />
-                   <div className="min-w-0 flex-1">
-                     <div className="truncate text-sm font-semibold leading-tight">
-                       {activeProject?.name || activeProjectUID}
+                   {activeProject ? (
+                     <>
+                       <FrameworkIcon framework={getDisplayedFramework(activeProject)} variant="compact" className="h-8 w-8 shrink-0" />
+                       <div className="min-w-0 flex-1">
+                         <div className="truncate text-sm font-semibold leading-tight">{activeProject.name}</div>
+                         <div className="mt-0.5 flex items-center gap-1.5 text-[10px] font-medium text-muted-foreground">
+                           <span className={`h-1.5 w-1.5 rounded-full ${projectStatusTone(activeProject.status)}`} />
+                           <span className="truncate uppercase tracking-wide">{activeProject.status}</span>
+                         </div>
+                       </div>
+                     </>
+                   ) : projectsLoadFailed ? (
+                     <>
+                       <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
+                         <FolderGit2 className="h-4 w-4" />
+                       </div>
+                       <div className="min-w-0 flex-1">
+                         <div className="truncate text-sm font-semibold leading-tight">{t('common.projects')}</div>
+                         <div className="mt-0.5 truncate text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                           {t('common.loadError')}
+                         </div>
+                       </div>
+                     </>
+                   ) : (
+                     <div className="flex min-w-0 flex-1 items-center gap-3" aria-label={t('common.loading')}>
+                       <Skeleton className="h-8 w-8 shrink-0 rounded-md" />
+                       <div className="min-w-0 flex-1 space-y-1.5">
+                         <Skeleton className="h-3.5 w-28 max-w-full" />
+                         <Skeleton className="h-2.5 w-16" />
+                       </div>
                      </div>
-                     <div className="mt-0.5 flex items-center gap-1.5 text-[10px] font-medium text-muted-foreground">
-                       <span className={`h-1.5 w-1.5 rounded-full ${projectStatusTone(activeProject?.status)}`} />
-                       <span className="truncate uppercase tracking-wide">
-                         {activeProject?.status || (isProjectsLoading ? t('common.loading') : 'Project')}
-                       </span>
-                     </div>
-                   </div>
+                   )}
                    <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-data-[popup-open]:rotate-180" />
                  </DropdownMenuTrigger>
 
