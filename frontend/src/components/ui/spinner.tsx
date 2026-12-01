@@ -1,5 +1,6 @@
 import type { ComponentProps, ReactNode } from 'react'
 import { cn } from '@/lib/utils'
+import { BlockLoader } from '@/components/LoadingScreen'
 
 // Radial bar spinner (v-spinner-14 style): 12 bars fade in sequence around a
 // circle. Pure CSS via the `spinner-bar` keyframe in index.css — no JS ticker.
@@ -37,7 +38,7 @@ export function LoadingState({ label, className }: { label: ReactNode; className
       className={cn('flex items-center justify-center', className)}
     >
       <div className="flex items-center gap-3 text-sm font-medium text-muted-foreground">
-        <Spinner className="size-5" role="presentation" aria-hidden="true" />
+        <BlockLoader compact className="shrink-0" />
         <span>{label}</span>
       </div>
     </div>
