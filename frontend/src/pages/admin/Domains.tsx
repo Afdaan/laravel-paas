@@ -7,7 +7,6 @@ import {
   AlertCircle,
   AlertTriangle,
   Clock,
-  Loader2,
   ExternalLink,
   Search,
   ShieldCheck
@@ -26,6 +25,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { CustomDomain } from '../../types'
 import { FrameworkIcon } from '../../components/FrameworkIcon'
+import { LoadingState } from '@/components/ui/spinner'
 
 const StatusBadge = ({ status }: { status?: string }) => {
   const { t } = useTranslation()
@@ -131,10 +131,7 @@ const AdminDomains = () => {
       </div>
 
       {isLoading ? (
-        <div className="flex flex-col items-center justify-center py-40 gap-6">
-          <Loader2 className="w-12 h-12 text-primary animate-spin" />
-          <p className="text-xs font-bold uppercase tracking-widest text-muted-foreground animate-pulse">{t('common.loading')}</p>
-        </div>
+        <LoadingState label={t('common.loading')} className="py-32" />
       ) : filteredDomains.length === 0 ? (
         <Card className="p-24 text-center flex flex-col items-center max-w-xl mx-auto border-dashed">
           <div className="w-20 h-20 bg-muted rounded-full flex items-center justify-center mb-6">

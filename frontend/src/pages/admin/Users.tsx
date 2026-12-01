@@ -30,6 +30,7 @@ import {
   Info,
   UserCheck
 } from 'lucide-react'
+import { LoadingState } from '@/components/ui/spinner'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -335,8 +336,8 @@ const AdminUsers = () => {
             <TableBody>
               {isLoading ? (
                 <TableRow>
-                  <TableCell colSpan={6} className="h-32 text-center text-muted-foreground font-medium uppercase tracking-widest text-xs">
-                    {t('common.loading')}
+                  <TableCell colSpan={6} className="p-0">
+                    <LoadingState label={t('common.loading')} className="h-32" />
                   </TableCell>
                 </TableRow>
               ) : (!users || users.length === 0) ? (

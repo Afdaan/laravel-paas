@@ -29,6 +29,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { usePaginationScroll } from '@/lib/usePaginationScroll'
+import { LoadingState } from '@/components/ui/spinner'
 
 interface ImageData {
   id: string;
@@ -115,10 +116,7 @@ const AdminImages = () => {
 
   if (isLoading && (!data?.images || data.images.length === 0)) {
     return (
-      <div className="flex flex-col items-center justify-center h-[60vh] gap-6">
-        <Loader2 className="w-12 h-12 text-primary animate-spin" />
-        <p className="text-muted-foreground text-xs font-bold uppercase tracking-widest animate-pulse">{t('common.loading')}</p>
-      </div>
+      <LoadingState label={t('common.loading')} className="h-[60vh]" />
     )
   }
 

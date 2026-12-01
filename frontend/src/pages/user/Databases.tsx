@@ -3,7 +3,6 @@ import {
   Database as DbIcon,
   Search,
   ArrowRight,
-  Loader2,
   RefreshCw,
   Trash2,
   Settings,
@@ -23,6 +22,7 @@ import { databaseAPI, projectsAPI, billingAPI } from '../../services/api'
 import { Project, DatabaseInstance, BillingCatalogSpec } from '../../types'
 import useTranslation from '../../lib/useTranslation'
 import { Card, CardContent, CardHeader } from '@/components/ui/card'
+import { LoadingState } from '@/components/ui/spinner'
 import { Input } from '@/components/ui/input'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -510,10 +510,7 @@ export default function Databases() {
 
   if (isLoading) {
     return (
-      <div className="min-h-[60vh] flex flex-col items-center justify-center gap-4">
-        <Loader2 className="w-10 h-10 text-primary animate-spin" />
-        <p className="text-muted-foreground font-bold uppercase tracking-widest text-[10px] ">{t('databaseManager.loading')}</p>
-      </div>
+      <LoadingState label={t('databaseManager.loading')} className="min-h-[60vh]" />
     )
   }
 

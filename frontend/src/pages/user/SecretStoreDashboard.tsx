@@ -14,7 +14,6 @@ import {
   Download,
   Upload,
   History,
-  Loader2,
   Copy,
   Check,
   ChevronRight,
@@ -28,6 +27,7 @@ import { Label } from '@/components/ui/label'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Badge } from '@/components/ui/badge'
+import { LoadingState } from '@/components/ui/spinner'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import ConfirmationModal from '@/components/ConfirmationModal'
@@ -638,9 +638,7 @@ export default function SecretStoreDashboard() {
         {/* Left column: Stores List */}
         <div className="lg:col-span-1 space-y-3">
           {isLoadingStores ? (
-            <div className="flex justify-center py-12">
-              <Loader2 className="w-6 h-6 animate-spin text-primary/50" />
-            </div>
+            <LoadingState label={t('common.loading')} className="py-12" />
           ) : stores.length === 0 ? (
             <Card className="border-dashed border-border/60">
               <CardContent className="pt-6 text-center text-xs text-muted-foreground">
@@ -753,9 +751,7 @@ export default function SecretStoreDashboard() {
                     </div>
 
                     {isLoadingDetails ? (
-                      <div className="flex justify-center py-20">
-                        <Loader2 className="w-8 h-8 animate-spin text-primary/50" />
-                      </div>
+                      <LoadingState label={t('common.loading')} className="py-20" />
                     ) : items.length === 0 ? (
                       <div className="text-center py-20 border border-dashed border-border/50 rounded-lg text-xs text-muted-foreground">
                         {t('secretstore.noVariablesStored')}
@@ -873,9 +869,7 @@ export default function SecretStoreDashboard() {
                     </div>
 
                     {isLoadingDetails ? (
-                      <div className="flex justify-center py-20">
-                        <Loader2 className="w-8 h-8 animate-spin text-primary/50" />
-                      </div>
+                      <LoadingState label={t('common.loading')} className="py-20" />
                     ) : bindings.length === 0 ? (
                       <div className="text-center py-20 border border-dashed border-border/50 rounded-lg text-xs text-muted-foreground">
                         {t('secretstore.noProjectsLinked')}

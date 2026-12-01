@@ -25,6 +25,7 @@ import { Badge } from '@/components/ui/badge'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Label } from '@/components/ui/label'
 import { cn } from '@/lib/utils'
+import { LoadingState } from '@/components/ui/spinner'
 
 interface FeedbackItem {
   id: number;
@@ -218,10 +219,7 @@ const UserFeedback = () => {
 
           <div className="space-y-4 max-h-[800px] overflow-y-auto pr-2 custom-scrollbar">
             {isLoading ? (
-              <div className="flex flex-col items-center justify-center p-20 gap-4 opacity-50">
-                <Loader2 className="w-8 h-8 animate-spin text-primary" />
-                <p className="text-[10px] font-bold uppercase tracking-widest">{t('feedback.loading')}</p>
-              </div>
+              <LoadingState label={t('feedback.loading')} className="py-20" />
             ) : feedback.length === 0 ? (
               <Card className="p-12 text-center border-dashed flex flex-col items-center gap-4 bg-muted/20">
                 <div className="w-16 h-16 rounded-full bg-muted flex items-center justify-center">

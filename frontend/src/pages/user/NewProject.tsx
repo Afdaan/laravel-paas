@@ -31,6 +31,7 @@ import {
   Cloud
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { LoadingState } from '@/components/ui/spinner'
 import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -753,10 +754,7 @@ function UserNewProject() {
               {connectionMode === 'app' && (
                 <div className="space-y-6 border-t pt-6">
                   {isGithubLoading && installations.length === 0 ? (
-                    <div className="flex flex-col items-center justify-center py-12 gap-3 text-muted-foreground">
-                      <Loader2 className="w-8 h-8 animate-spin text-primary" />
-                      <p className="text-sm">{ t('newProject.accessingGithub')}</p>
-                    </div>
+                    <LoadingState label={t('newProject.accessingGithub')} className="py-12" />
                   ) : installations.length === 0 ? (
                     <div className="border border-dashed border-border rounded-xl p-8 text-center space-y-4 bg-muted/5">
                       <div className="w-12 h-12 rounded-xl bg-muted flex items-center justify-center mx-auto text-muted-foreground">

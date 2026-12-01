@@ -26,6 +26,7 @@ import { Badge } from '@/components/ui/badge'
 import { cn } from '@/lib/utils'
 import { FrameworkIcon } from '@/components/FrameworkIcon'
 import { getDisplayedFramework } from '@/lib/runtimes'
+import { LoadingState } from '@/components/ui/spinner'
 
 interface ProjectData {
   id: number;
@@ -191,10 +192,7 @@ function UserDashboard() {
         </CardHeader>
 
         {isLoading ? (
-          <div className="p-24 flex flex-col items-center justify-center gap-6">
-            <Loader2 className="w-10 h-10 text-primary animate-spin" />
-            <p className="text-muted-foreground text-sm font-semibold uppercase tracking-widest animate-pulse">{t('dashboard.loadingProjects')}</p>
-          </div>
+          <LoadingState label={t('dashboard.loadingProjects')} className="py-20" />
         ) : (!projects || projects.length === 0) ? (
           <div className="p-24 text-center flex flex-col items-center max-w-sm mx-auto">
             <div className="w-20 h-20 bg-muted border rounded-full flex items-center justify-center mb-6">

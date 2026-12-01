@@ -8,6 +8,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Label } from '@/components/ui/label'
+import { LoadingState } from '@/components/ui/spinner'
 import {
   Eye,
   EyeOff,
@@ -458,7 +459,7 @@ export function EnvironmentEditor({ uid, onSave, hasDatabaseInstance = false, pr
   if (isLoading) {
     return (
       <Card className="flex items-center justify-center h-[600px] border-border/50 bg-card/50">
-        <Loader2 className="w-8 h-8 animate-spin text-primary/50" />
+        <LoadingState label={t('common.loading')} className="h-full w-full" />
       </Card>
     )
   }

@@ -19,6 +19,7 @@ import { Input } from '@/components/ui/input'
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card'
 import { Label } from '@/components/ui/label'
 import { NumberStepper } from '@/components/ui/number-stepper'
+import { LoadingState } from '@/components/ui/spinner'
 import {
   Dialog,
   DialogContent,
@@ -142,10 +143,7 @@ const AdminSettings = () => {
 
   if (isLoading) {
     return (
-      <div className="flex flex-col items-center justify-center h-80 gap-6">
-        <Loader2 className="w-12 h-12 text-primary animate-spin" />
-        <p className="text-muted-foreground text-xs font-bold uppercase tracking-widest animate-pulse">{t('common.loading')}</p>
-      </div>
+      <LoadingState label={t('common.loading')} className="h-80" />
     )
   }
 

@@ -10,7 +10,6 @@ import {
   Power,
   Box,
   AlertTriangle,
-  Loader2,
   MemoryStick,
   Terminal as TerminalIcon,
   Globe,
@@ -56,6 +55,7 @@ import { DomainsTab } from '../../components/project/detail/DomainsTab'
 import { SettingsTab } from '../../components/project/detail/SettingsTab'
 import { PROJECT_DETAIL_TABS, isProjectDetailTab } from '../../components/project/detail/tabs'
 import { isTerminalDeploymentStatus, isFailedDeploymentStatus } from '../../components/project/projectCreationContext'
+import { LoadingState } from '@/components/ui/spinner'
 
 
 const ESCAPE_CHAR = String.fromCharCode(27)
@@ -996,10 +996,7 @@ function UserProjectDetail() {
 
   if (isLoading) {
     return (
-      <div className="flex min-h-[calc(100dvh-12rem)] flex-col items-center justify-center gap-4">
-        <Loader2 className="w-10 h-10 text-primary animate-spin" />
-        <div className="text-muted-foreground animate-pulse font-medium">{t('common.loading')}</div>
-      </div>
+      <LoadingState label={t('common.loading')} className="min-h-[calc(100dvh-12rem)]" />
     )
   }
 

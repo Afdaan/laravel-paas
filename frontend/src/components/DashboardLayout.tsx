@@ -39,6 +39,7 @@ import {
 import { useTheme } from './ThemeProvider'
 import { Button } from '@/components/ui/button'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
+import { LoadingState } from '@/components/ui/spinner'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -73,20 +74,6 @@ const DEFAULT_SIDEBAR_WIDTH = 256
 const MIN_EXPANDED_SIDEBAR_WIDTH = 200
 const MAX_EXPANDED_SIDEBAR_WIDTH = 320
 const COLLAPSE_DRAG_THRESHOLD = 150
-
-function DashboardPageFallback({ label }: { label: string }) {
-  return (
-    <div className="space-y-6" aria-label={label} aria-live="polite">
-      <div className="h-8 w-48 animate-pulse rounded-md bg-muted" />
-      <div className="grid gap-4 md:grid-cols-3">
-        <div className="h-28 animate-pulse rounded-lg border bg-card" />
-        <div className="h-28 animate-pulse rounded-lg border bg-card" />
-        <div className="h-28 animate-pulse rounded-lg border bg-card" />
-      </div>
-      <div className="h-80 animate-pulse rounded-lg border bg-card" />
-    </div>
-  )
-}
 
 const projectStatusTone = (status?: Project['status']) => {
   switch (status) {
@@ -855,7 +842,14 @@ function DashboardLayout({ isAdmin = false }: DashboardLayoutProps) {
 
         {/* Global Main Stream */}
         <main ref={mainContentRef} id="main-content" className="flex-1 p-8 overflow-auto">
-          <Suspense fallback={<DashboardPageFallback label={t('common.loading')} />}>
+          <Suspense
+            fallback={(
+              <LoadingState
+                label={t('common.loading')}
+                className="min-h-[calc(100dvh-12rem)]"
+              />
+            )}
+          >
             <Outlet />
           </Suspense>
         </main>

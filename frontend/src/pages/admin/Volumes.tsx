@@ -6,7 +6,6 @@ import {
     RotateCw,
     HardDrive,
     MoreHorizontal,
-    Loader2,
     Trash2,
     Info,
     ChevronLeft,
@@ -25,6 +24,7 @@ import { Card } from '@/components/ui/card'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { toast } from 'sonner'
 import { usePaginationScroll } from '@/lib/usePaginationScroll'
+import { LoadingState } from '@/components/ui/spinner'
 
 interface VolumeData {
     name: string;
@@ -94,10 +94,7 @@ const AdminVolumes = () => {
 
     if (isLoading && (!data?.volumes || data.volumes.length === 0)) {
         return (
-            <div className="flex flex-col items-center justify-center h-[60vh] gap-6">
-                <Loader2 className="w-12 h-12 text-primary animate-spin" />
-                <p className="text-muted-foreground text-xs font-bold uppercase tracking-widest animate-pulse">{t('common.loading')}</p>
-            </div>
+            <LoadingState label={t('common.loading')} className="h-[60vh]" />
         )
     }
 
