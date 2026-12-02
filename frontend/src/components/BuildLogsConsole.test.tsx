@@ -69,4 +69,22 @@ describe('BuildLogsConsole presentation', () => {
     expect(diagnostic.parentElement).toHaveClass('min-w-0', 'whitespace-pre-wrap', '[overflow-wrap:anywhere]')
     expect(container.querySelector('script')).toBeNull()
   })
+
+  it('hides builder documentation branding while keeping useful build output', async () => {
+    vi.mocked(projectsAPI.buildLogs).mockResolvedValue({
+      data: {
+        logs: [
+          'Specify the package manager at https://railpack.com/config/recommendations',
+          'ERROR: Railpack failed to build image',
+          '> npm install',
+        ].join('\n'),
+      },
+    } as never)
+
+    render(<BuildLogsConsole projectId="test-project" status="failed" />)
+
+    expect(await screen.findByText('ERROR: builder failed to build image')).toBeInTheDocument()
+    expect(screen.getByText('> npm install')).toBeInTheDocument()
+    expect(screen.queryByText(/railpack/i)).toBeNull()
+  })
 })

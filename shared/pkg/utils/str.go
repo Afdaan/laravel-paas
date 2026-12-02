@@ -303,9 +303,8 @@ func RedactInfrastructureDetails(errorMsg string, sensitiveValues []string) stri
 	hexRegex := regexp.MustCompile(`\b[a-f0-9]{12}\b|\b[a-f0-9]{64}\b`)
 	errorMsg = hexRegex.ReplaceAllString(errorMsg, "[container_id]")
 
-	// Strip Nixpacks/Railpack internal path prefixes
-	errorMsg = strings.ReplaceAll(errorMsg, "railpack", "builder")
-	errorMsg = strings.ReplaceAll(errorMsg, "nixpacks", "builder")
+	// Keep build-engine implementation details out of user-facing errors.
+	errorMsg = regexp.MustCompile(`(?i)\b(?:railpack|nixpacks)\b`).ReplaceAllString(errorMsg, "builder")
 
 	// Dynamically redact sensitive secrets/values from environment configurations
 	for _, val := range sensitiveValues {

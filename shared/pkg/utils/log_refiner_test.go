@@ -63,7 +63,22 @@ func TestLogRefinerHidesRailpackNoiseAndKeepsDependencySummary(t *testing.T) {
 	}
 }
 
-func TestLogRefinerKeepsRailpackFailureDiagnostics(t *testing.T) {
+func TestLogRefinerHidesRailpackDocumentationLinks(t *testing.T) {
+	var output bytes.Buffer
+	refiner := NewLogRefiner(&output)
+	input := "Specify the package manager at https://railpack.com/config/recommendations#specify-the-node-package-manager-version\n" +
+		"Add deploy.aptPackages to retain Railpack packages https://railpack.com/guides/installing-packages\n" +
+		"> npm install\n"
+
+	if _, err := refiner.Write([]byte(input)); err != nil {
+		t.Fatal(err)
+	}
+	if output.String() != "> npm install\n" {
+		t.Fatalf("branded documentation leaked: %q", output.String())
+	}
+}
+
+func TestLogRefinerRedactsRailpackFailureDiagnostics(t *testing.T) {
 	var output bytes.Buffer
 	refiner := NewLogRefiner(&output)
 	line := "ERROR: Railpack failed to build image"
@@ -71,7 +86,7 @@ func TestLogRefinerKeepsRailpackFailureDiagnostics(t *testing.T) {
 	if _, err := refiner.Write([]byte(line + "\n")); err != nil {
 		t.Fatal(err)
 	}
-	if output.String() != line+"\n" {
+	if output.String() != "ERROR: builder failed to build image\n" {
 		t.Fatalf("failure diagnostic lost: %q", output.String())
 	}
 }
