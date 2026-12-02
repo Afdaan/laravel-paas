@@ -11,6 +11,8 @@ import (
 	"database/sql"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -24,7 +26,7 @@ import (
 	"github.com/laravel-paas/shared/models"
 	"gorm.io/gorm"
 
-	_ "github.com/go-sql-driver/mysql"
+	mysqlDriver "github.com/go-sql-driver/mysql"
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
@@ -2303,11 +2305,27 @@ func buildDSN(instance *models.DatabaseInstance, uidSalt string) string {
 	if instance.Engine == "postgresql" {
 		appHash := sha256.Sum256([]byte(uidSalt))
 		appName := fmt.Sprintf("paas-backend-%x", appHash[:8])
-		return fmt.Sprintf("postgres://%s:%s@%s:%d/%s?sslmode=disable&application_name=%s",
-			instance.Username, instance.Password, instance.Host, instance.Port, instance.Name, appName,
-		)
+		connectionURL := &url.URL{
+			Scheme: "postgres",
+			User:   url.UserPassword(instance.Username, instance.Password),
+			Host:   net.JoinHostPort(instance.Host, strconv.Itoa(instance.Port)),
+			Path:   "/" + instance.Name,
+		}
+		query := connectionURL.Query()
+		query.Set("application_name", appName)
+		query.Set("sslmode", "disable")
+		connectionURL.RawQuery = query.Encode()
+
+		return connectionURL.String()
 	}
-	return fmt.Sprintf("%s:%s@tcp(%s:%d)/%s?parseTime=true",
-		instance.Username, instance.Password, instance.Host, instance.Port, instance.Name,
-	)
+
+	config := mysqlDriver.NewConfig()
+	config.User = instance.Username
+	config.Passwd = instance.Password
+	config.Net = "tcp"
+	config.Addr = net.JoinHostPort(instance.Host, strconv.Itoa(instance.Port))
+	config.DBName = instance.Name
+	config.ParseTime = true
+
+	return config.FormatDSN()
 }

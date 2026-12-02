@@ -4,43 +4,65 @@ import (
 	"strings"
 	"testing"
 
+	mysqlDriver "github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5"
 	"github.com/laravel-paas/shared/models"
+	"github.com/laravel-paas/shared/pkg/utils"
 )
 
 func TestBuildDSN(t *testing.T) {
 	uidSalt := "test-salt"
-
-	// 1. MySQL test where Name != Username
-	mysqlInstance := &models.DatabaseInstance{
-		Engine:   "mysql",
-		Host:     "127.0.0.1",
-		Port:     3306,
-		Name:     "custom_db_name",
-		Username: "custom_db_user",
-		Password: "secret_password",
+	passwords := []string{
+		"ValidPass%123",
+		"ValidPass:123",
+		"ValidPass+123",
+		"ValidPass=123",
 	}
 
-	mysqlDSN := buildDSN(mysqlInstance, uidSalt)
-	expectedMySQL := "custom_db_user:secret_password@tcp(127.0.0.1:3306)/custom_db_name?parseTime=true"
-	if mysqlDSN != expectedMySQL {
-		t.Errorf("Expected MySQL DSN %q, got %q", expectedMySQL, mysqlDSN)
-	}
+	for _, password := range passwords {
+		if err := utils.ValidateDatabasePassword(password); err != nil {
+			t.Fatalf("test password %q rejected by validator: %v", password, err)
+		}
 
-	// 2. PostgreSQL test where Name != Username
-	postgresInstance := &models.DatabaseInstance{
-		Engine:   "postgresql",
-		Host:     "paas-user-postgres",
-		Port:     5432,
-		Name:     "pg_db_name",
-		Username: "pg_db_user",
-		Password: "pg_password",
-	}
+		t.Run("mysql_"+password, func(t *testing.T) {
+			instance := &models.DatabaseInstance{
+				Engine:   "mysql",
+				Host:     "127.0.0.1",
+				Port:     3306,
+				Name:     "custom_db_name",
+				Username: "custom_db_user",
+				Password: password,
+			}
 
-	postgresDSN := buildDSN(postgresInstance, uidSalt)
-	if !strings.Contains(postgresDSN, "postgres://pg_db_user:pg_password@paas-user-postgres:5432/pg_db_name") {
-		t.Errorf("Expected PostgreSQL DSN to contain correct credentials, host, and port, got %q", postgresDSN)
-	}
-	if !strings.Contains(postgresDSN, "application_name=paas-backend-") {
-		t.Errorf("Expected PostgreSQL DSN to contain salted application name, got %q", postgresDSN)
+			config, err := mysqlDriver.ParseDSN(buildDSN(instance, uidSalt))
+			if err != nil {
+				t.Fatalf("mysql.ParseDSN() error = %v", err)
+			}
+			if config.User != instance.Username || config.Passwd != password || config.DBName != instance.Name {
+				t.Fatalf("parsed MySQL DSN does not preserve database credentials")
+			}
+		})
+
+		t.Run("postgresql_"+password, func(t *testing.T) {
+			instance := &models.DatabaseInstance{
+				Engine:   "postgresql",
+				Host:     "paas-user-postgres",
+				Port:     5432,
+				Name:     "pg_db_name",
+				Username: "pg_db_user",
+				Password: password,
+			}
+
+			config, err := pgx.ParseConfig(buildDSN(instance, uidSalt))
+			if err != nil {
+				t.Fatalf("pgx.ParseConfig() error = %v", err)
+			}
+			if config.User != instance.Username || config.Password != password || config.Database != instance.Name {
+				t.Fatalf("parsed PostgreSQL DSN does not preserve database credentials")
+			}
+			if !strings.HasPrefix(config.RuntimeParams["application_name"], "paas-backend-") {
+				t.Fatalf("PostgreSQL application name is missing or invalid")
+			}
+		})
 	}
 }
