@@ -943,14 +943,14 @@ const (
 )
 
 // DatabaseBackup tracks point-in-time SQL snapshots for a database instance.
-// A strict retention policy of 5 backups per database is enforced at creation time.
+// Completed backups are pruned to the five newest after successful backup or restore operations.
 type DatabaseBackup struct {
 	ID                 uint                 `gorm:"primaryKey" json:"id"`
 	DatabaseInstanceID uint                 `gorm:"not null;index" json:"database_instance_id"`
 	DatabaseInstance   DatabaseInstance     `gorm:"foreignKey:DatabaseInstanceID" json:"database_instance,omitempty"`
 	ProjectID          *uint                `gorm:"index" json:"project_id,omitempty"`
 	Name               string               `gorm:"size:255;not null" json:"name"`
-	Path               string               `gorm:"size:500;not null" json:"path"`
+	Path               string               `gorm:"size:500;not null" json:"-"`
 	Size               string               `gorm:"size:50" json:"size"`
 	Status             DatabaseBackupStatus `gorm:"size:20;not null;default:pending" json:"status"`
 	CreatedAt          time.Time            `json:"created_at"`
