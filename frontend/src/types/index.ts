@@ -200,7 +200,6 @@ export interface DatabaseBackup {
   database_instance_id: number;
   project_id: number;
   name: string;
-  path: string;
   size: string;
   status: 'pending' | 'completed' | 'failed';
   created_at: string;

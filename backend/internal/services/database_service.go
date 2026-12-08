@@ -13,8 +13,6 @@ import (
 	"log/slog"
 	"net"
 	"net/url"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -31,14 +29,18 @@ import (
 )
 
 type DatabaseService struct {
-	db   *gorm.DB
-	cfg  *config.Config
-	pool sync.Map   // map[string]*sql.DB — cached connections per database instance: "engine:host:port:name:username"
-	mu   sync.Mutex // Protects pool connection initialization against race conditions
+	db                    *gorm.DB
+	cfg                   *config.Config
+	pool                  sync.Map   // map[string]*sql.DB — cached connections per database instance: "engine:host:port:name:username"
+	mu                    sync.Mutex // Protects pool connection initialization against race conditions
+	runDatabaseCommand    databaseCommandRunner
+	requestDatabaseStatus databaseStatusRequester
 }
 
 func NewDatabaseService(db *gorm.DB, cfg *config.Config) *DatabaseService {
-	return &DatabaseService{db: db, cfg: cfg}
+	service := &DatabaseService{db: db, cfg: cfg, runDatabaseCommand: runNativeDatabaseCommand}
+	service.requestDatabaseStatus = service.requestDatabaseStatusLocked
+	return service
 }
 
 // InvalidateProjectDB closes and evicts the cached connection for a database.
@@ -1721,98 +1723,6 @@ func (s *DatabaseService) ListBackups(projectID uint) ([]models.DatabaseBackup, 
 	return backups, err
 }
 
-// CreateBackup performs database snapshot backup, compresses it, and caps retention at 5 entries.
-func (s *DatabaseService) CreateBackup(projectID uint) (*models.DatabaseBackup, error) {
-	var project models.Project
-	if err := s.db.Preload("DatabaseInstance").First(&project, projectID).Error; err != nil {
-		return nil, err
-	}
-
-	if project.DatabaseInstance == nil {
-		return nil, apperr.New(404, "DATABASE_NOT_ENABLED", "No database instance found for this project")
-	}
-
-	// Enforce naming
-	timestamp := time.Now().Format("20060102_150405")
-	backupName := fmt.Sprintf("%s_backup_%s.sql", project.GetDatabaseName(), timestamp)
-
-	// Check folders
-	backupDir := filepath.Join(s.cfg.ProjectsPath, "database-backups", project.DatabaseInstance.UID)
-	if err := os.MkdirAll(backupDir, 0755); err != nil {
-		return nil, err
-	}
-	backupPath := filepath.Join(backupDir, backupName)
-
-	// Register pending record
-	backup := &models.DatabaseBackup{
-		DatabaseInstanceID: project.DatabaseInstance.ID,
-		ProjectID:          &project.ID,
-		Name:               backupName,
-		Path:               backupPath,
-		Size:               "0 KB",
-		Status:             models.BackupStatusPending,
-		CreatedAt:          time.Now(),
-	}
-	if err := s.db.Create(backup).Error; err != nil {
-		return nil, err
-	}
-
-	instance, err := s.GetDatabaseInstanceByProjectID(project.ID)
-	if err != nil {
-		backup.Status = models.BackupStatusFailed
-		s.db.Save(backup)
-		return nil, fmt.Errorf("database instance not found: %w", err)
-	}
-
-	// Run backup dump
-	dumpContent, err := s.GenerateProjectDump(instance)
-	if err != nil {
-		backup.Status = models.BackupStatusFailed
-		s.db.Save(backup)
-		return nil, fmt.Errorf("backup dump generation failed: %w", err)
-	}
-
-	// Write file
-	if err := os.WriteFile(backupPath, []byte(dumpContent), 0644); err != nil {
-		backup.Status = models.BackupStatusFailed
-		s.db.Save(backup)
-		return nil, fmt.Errorf("failed to save backup file: %w", err)
-	}
-
-	// Read physical file size
-	fi, err := os.Stat(backupPath)
-	sizeStr := "0 KB"
-	if err == nil {
-		kb := float64(fi.Size()) / 1024.0
-		sizeStr = fmt.Sprintf("%.2f KB", kb)
-		if kb > 1024 {
-			sizeStr = fmt.Sprintf("%.2f MB", kb/1024.0)
-		}
-	}
-
-	backup.Size = sizeStr
-	backup.Status = models.BackupStatusCompleted
-	s.db.Save(backup)
-
-	// SRE CAP Policy: Enforce maximum limit of 5 backups per database
-	var count int64
-	s.db.Model(&models.DatabaseBackup{}).Where("database_instance_id = ? AND status = ?", project.DatabaseInstance.ID, models.BackupStatusCompleted).Count(&count)
-	if count > 5 {
-		var oldBackups []models.DatabaseBackup
-		// Fetch excess old backups
-		s.db.Where("database_instance_id = ? AND status = ?", project.DatabaseInstance.ID, models.BackupStatusCompleted).
-			Order("created_at ASC").Limit(int(count - 5)).Find(&oldBackups)
-
-		for _, ob := range oldBackups {
-			_ = os.Remove(ob.Path)
-			s.db.Delete(&ob)
-			slog.Info("Pruned historical database backup due to 5-backup catalog retention limit", "name", ob.Name)
-		}
-	}
-
-	return backup, nil
-}
-
 // GetBackupByID retrieves a specific database backup record for a project
 func (s *DatabaseService) GetBackupByID(projectID uint, backupID uint) (*models.DatabaseBackup, error) {
 	var backup models.DatabaseBackup
@@ -1820,69 +1730,6 @@ func (s *DatabaseService) GetBackupByID(projectID uint, backupID uint) (*models.
 		return nil, err
 	}
 	return &backup, nil
-}
-
-// RestoreBackup recovers SQL backup state into the project database
-func (s *DatabaseService) RestoreBackup(projectID uint, backupID uint) error {
-	var project models.Project
-	if err := s.db.First(&project, projectID).Error; err != nil {
-		return err
-	}
-
-	var backup models.DatabaseBackup
-	if err := s.db.Where("id = ? AND project_id = ?", backupID, projectID).First(&backup).Error; err != nil {
-		return err
-	}
-
-	instance, err := s.GetDatabaseInstanceByProjectID(projectID)
-	if err != nil {
-		return fmt.Errorf("database instance not found: %w", err)
-	}
-
-	sqlBytes, err := os.ReadFile(backup.Path)
-	if err != nil {
-		return fmt.Errorf("unable to read backup file: %w", err)
-	}
-
-	// Reset database tables
-	_, err = s.ResetProjectDatabase(instance)
-	if err != nil {
-		return fmt.Errorf("failed to reset database before restore: %w", err)
-	}
-
-	// Execute restore
-	statements := strings.Split(string(sqlBytes), ";")
-	for _, stmt := range statements {
-		stmt = strings.TrimSpace(stmt)
-		if stmt == "" || strings.HasPrefix(stmt, "--") {
-			continue
-		}
-		_, err = s.ExecuteRawQuery(instance, stmt)
-		if err != nil {
-			slog.Warn("Failed executing restore SQL statement", "database", instance.Name, "error", err.Error())
-		}
-	}
-
-	return nil
-}
-
-// DeleteBackup prunes a database backup physically and logically inside an atomic transaction.
-func (s *DatabaseService) DeleteBackup(projectID uint, backupID uint) error {
-	var backup models.DatabaseBackup
-	if err := s.db.Where("id = ? AND project_id = ?", backupID, projectID).First(&backup).Error; err != nil {
-		return err
-	}
-
-	err := s.db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Delete(&backup).Error; err != nil {
-			return err
-		}
-		if err := os.Remove(backup.Path); err != nil && !os.IsNotExist(err) {
-			return err
-		}
-		return nil
-	})
-	return err
 }
 
 // Internal Helpers

@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -479,6 +478,10 @@ func (h *DatabaseHandler) RestoreBackup(c *fiber.Ctx) error {
 	err = h.databaseService.RestoreBackup(project.ID, uint(backupID))
 	if err != nil {
 		h.recordAuditLog(c, project.ID, "db_backup_restore", "", strconv.Itoa(backupID), "failed", err.Error())
+		var appErr *apperr.AppError
+		if errors.As(err, &appErr) {
+			return appErr
+		}
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Restore failed"})
 	}
 
@@ -528,33 +531,19 @@ func (h *DatabaseHandler) DownloadBackup(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid backup ID"})
 	}
 
-	backup, err := h.databaseService.GetBackupByID(project.ID, uint(backupID))
+	backup, backupPath, err := h.databaseService.GetDownloadableBackup(project.ID, uint(backupID))
 	if err != nil {
+		var appErr *apperr.AppError
+		if errors.As(err, &appErr) {
+			return appErr
+		}
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "Backup snapshot not found"})
-	}
-
-	if backup.Status != models.BackupStatusCompleted {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Backup snapshot is not completed"})
-	}
-
-	// Defense in depth: Check that absolute backup path resides within ProjectsPath
-	absProjectsPath, err := filepath.Abs(h.cfg.ProjectsPath)
-	if err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Internal server config error"})
-	}
-	absBackupPath, err := filepath.Abs(backup.Path)
-	if err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Internal server config error"})
-	}
-	rel, err := filepath.Rel(absProjectsPath, absBackupPath)
-	if err != nil || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
-		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "Unauthorized file path"})
 	}
 
 	h.recordAuditLog(c, project.ID, "db_backup_download", "", strconv.Itoa(backupID), "completed", "")
 
 	c.Set("Content-Disposition", fmt.Sprintf("attachment; filename=%s", backup.Name))
-	return c.Download(backup.Path)
+	return c.Download(backupPath)
 }
 
 // GetMetrics returns active metrics like connections and size
