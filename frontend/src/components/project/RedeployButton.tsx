@@ -1,17 +1,16 @@
-import { ChevronDown, RefreshCw, Sparkles, Zap } from 'lucide-react'
+import { ChevronDown, RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
 import useTranslation from '../../lib/useTranslation'
 import { projectsAPI } from '../../services/api'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { isTerminalDeploymentStatus } from './projectCreationContext'
 import ConfirmationModal from '../ConfirmationModal'
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 
@@ -46,9 +45,24 @@ export function RedeployButton({
   const [isConfirmOpen, setIsConfirmOpen] = useState(false)
   const [isClean, setIsClean] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const isSubmittingRef = useRef(false)
 
   const isCurrentlyDeploying = Boolean(deploymentStatus && !isTerminalDeploymentStatus(deploymentStatus))
-  const deployLocked = isSubmitting || isCurrentlyDeploying || status === 'queued' || status === 'pending' || status === 'building' || status === 'restarting'
+  const deployLocked =
+    isSubmitting ||
+    isCurrentlyDeploying ||
+    status === 'queued' ||
+    status === 'pending' ||
+    status === 'building' ||
+    status === 'starting' ||
+    status === 'restarting'
+
+  // Close stale confirmation if deployment lock engages while the dialog is open.
+  useEffect(() => {
+    if (isConfirmOpen && deployLocked) {
+      setIsConfirmOpen(false)
+    }
+  }, [isConfirmOpen, deployLocked])
 
   const handleRedeploy = async (e: React.MouseEvent, clean: boolean = false) => {
     e.preventDefault()
@@ -68,6 +82,9 @@ export function RedeployButton({
 
   const confirmRedeploy = async () => {
     setIsConfirmOpen(false)
+    if (!projectId || deployLocked || isSubmittingRef.current) return
+
+    isSubmittingRef.current = true
     setIsSubmitting(true)
     if (onStarted) onStarted()
 
@@ -87,6 +104,7 @@ export function RedeployButton({
     } catch (error: unknown) {
       if (onError) onError(error)
     } finally {
+      isSubmittingRef.current = false
       setIsSubmitting(false)
     }
   }
@@ -120,6 +138,8 @@ export function RedeployButton({
           message={isClean ? t('projectDetail.messages.redeployCleanDesc') : t('projectDetail.messages.redeployDesc')}
           type="warning"
           confirmText={isClean ? t('projectDetail.actions.redeployClean') : t('projectDetail.actions.redeploy')}
+          cancelText={t('common.cancel')}
+          confirmDisabled={deployLocked}
         />
       </>
     )
@@ -161,53 +181,30 @@ export function RedeployButton({
               "h-8 w-8 rounded-none rounded-r-lg px-0 cursor-pointer hover:bg-muted/80 focus-visible:ring-0 focus-visible:ring-offset-0 data-[popup-open]:bg-muted/80",
               deployLocked && "opacity-40"
             )}
-            aria-label={t('projectDetail.actions.redeploy')}
+            aria-label={t('projectDetail.actions.redeployOptions')}
           >
             <ChevronDown className="h-4 w-4 opacity-70 transition-transform duration-200 group-data-[popup-open]/button:rotate-180" />
           </DropdownMenuTrigger>
-          <DropdownMenuContent
-            align="end"
-            sideOffset={6}
-            className="w-56 rounded-lg border border-border/70 bg-popover p-1 shadow-lg shadow-black/10 dark:border-white/10 dark:shadow-black/40"
-          >
+          <DropdownMenuContent align="end" sideOffset={6} className="w-56">
             <DropdownMenuItem
               onClick={(e) => {
                 const mouseEvent = e as unknown as React.MouseEvent;
                 handleRedeploy(mouseEvent, false);
               }}
-              className="cursor-pointer items-start gap-2.5 rounded-md px-2 py-2 transition-colors focus:bg-primary/10 focus:text-foreground"
+              className="justify-between gap-4 px-2 py-1.5"
             >
-              <span className="mt-0.5 flex size-7 items-center justify-center rounded-md border border-emerald-500/20 bg-emerald-500/10 text-emerald-500">
-                <Zap className="size-3.5" />
-              </span>
-              <span className="flex min-w-0 flex-col">
-                <span className="text-[13px] font-semibold leading-none text-foreground">
-                  {t('projectDetail.actions.redeployFast') || 'Redeploy (Cached)'}
-                </span>
-                <span className="mt-1 text-xs leading-3.5 text-muted-foreground">
-                  {t('projectDetail.actions.redeployFastDesc') || 'Reuse build cache for a faster deploy'}
-                </span>
-              </span>
+              <span className="font-medium">{t('projectDetail.actions.redeployFast')}</span>
+              <span className="text-xs text-muted-foreground">{t('projectDetail.actions.redeployFastDesc')}</span>
             </DropdownMenuItem>
-            <DropdownMenuSeparator className="mx-2 my-0.5 bg-border/70" />
             <DropdownMenuItem
               onClick={(e) => {
                 const mouseEvent = e as unknown as React.MouseEvent;
                 handleRedeploy(mouseEvent, true);
               }}
-              className="cursor-pointer items-start gap-2.5 rounded-md px-2 py-2 transition-colors focus:bg-amber-500/10 focus:text-foreground"
+              className="justify-between gap-4 px-2 py-1.5"
             >
-              <span className="mt-0.5 flex size-7 items-center justify-center rounded-md border border-amber-500/25 bg-amber-500/10 text-amber-500">
-                <Sparkles className="size-3.5" />
-              </span>
-              <span className="flex min-w-0 flex-col">
-                <span className="text-[13px] font-semibold leading-none text-foreground">
-                  {t('projectDetail.actions.redeployClean') || 'Clean Rebuild'}
-                </span>
-                <span className="mt-1 text-xs leading-3.5 text-muted-foreground">
-                  {t('projectDetail.actions.redeployCleanDesc') || 'Bypass cache and rebuild from scratch'}
-                </span>
-              </span>
+              <span className="font-medium">{t('projectDetail.actions.redeployClean')}</span>
+              <span className="text-xs text-muted-foreground">{t('projectDetail.actions.redeployCleanDesc')}</span>
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
@@ -221,6 +218,8 @@ export function RedeployButton({
         message={isClean ? t('projectDetail.messages.redeployCleanDesc') : t('projectDetail.messages.redeployDesc')}
         type="warning"
         confirmText={isClean ? t('projectDetail.actions.redeployClean') : t('projectDetail.actions.redeploy')}
+        cancelText={t('common.cancel')}
+        confirmDisabled={deployLocked}
       />
     </>
   )

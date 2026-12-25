@@ -125,4 +125,17 @@ describe('RestartButton', () => {
     rerender(<RestartButton projectId="proj-1" status="running" deploymentStatus="queued" />)
     expect(screen.getByRole('button', { name: 'projectDetail.actions.restart' })).toBeDisabled()
   })
+
+  it('closes stale confirmation and sends no request if project becomes stopped while open', () => {
+    const { rerender } = render(
+      <RestartButton projectId="proj-1" status="running" deploymentStatus="completed" />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'projectDetail.actions.restart' }))
+    expect(screen.getByRole('button', { name: 'confirm:projectDetail.actions.restart' })).toBeInTheDocument()
+
+    rerender(<RestartButton projectId="proj-1" status="stopped" deploymentStatus="completed" />)
+    expect(screen.queryByRole('button', { name: 'confirm:projectDetail.actions.restart' })).not.toBeInTheDocument()
+    expect(projectsAPI.restart).not.toHaveBeenCalled()
+  })
 })

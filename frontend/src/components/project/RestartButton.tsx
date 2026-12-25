@@ -4,7 +4,7 @@ import useTranslation from '../../lib/useTranslation'
 import { projectsAPI } from '../../services/api'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { isTerminalDeploymentStatus } from './projectCreationContext'
 import {
   getProjectLifecycleErrorMessage,
@@ -40,6 +40,7 @@ export function RestartButton({
   const { t } = useTranslation()
   const [isConfirmOpen, setIsConfirmOpen] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const isSubmittingRef = useRef(false)
 
   const isCurrentlyDeploying = Boolean(deploymentStatus && !isTerminalDeploymentStatus(deploymentStatus))
   const deployLocked =
@@ -50,21 +51,28 @@ export function RestartButton({
     status === 'building' ||
     status === 'starting' ||
     status === 'restarting'
+  const restartDisabled = deployLocked || status === 'stopped'
+
+  // Close stale confirmation if project status changes while the dialog is open.
+  useEffect(() => {
+    if (isConfirmOpen && restartDisabled) {
+      setIsConfirmOpen(false)
+    }
+  }, [isConfirmOpen, restartDisabled])
 
   const handleRestart = async (e: React.MouseEvent) => {
     e.preventDefault()
     e.stopPropagation()
-    if (!projectId) return
-
-    if (deployLocked) {
-      return // Can't restart while another deployment or lifecycle job is active
-    }
+    if (!projectId || restartDisabled) return
 
     setIsConfirmOpen(true)
   }
 
   const confirmRestart = async () => {
     setIsConfirmOpen(false)
+    if (!projectId || restartDisabled || isSubmittingRef.current) return
+
+    isSubmittingRef.current = true
     setIsSubmitting(true)
     if (onStarted) onStarted()
 
@@ -84,6 +92,7 @@ export function RestartButton({
     } catch (error: unknown) {
       if (onError) onError(error)
     } finally {
+      isSubmittingRef.current = false
       setIsSubmitting(false)
     }
   }
@@ -94,8 +103,8 @@ export function RestartButton({
         variant={variant}
         size={size}
         onClick={handleRestart}
-        disabled={deployLocked || status === 'stopped'}
-        className={cn("gap-2", (deployLocked || status === 'stopped') && "opacity-40", className)}
+        disabled={restartDisabled}
+        className={cn("gap-2", restartDisabled && "opacity-40", className)}
         title={t('projectDetail.actions.restart')}
       >
         <RotateCcw className="w-4 h-4" />
@@ -112,6 +121,8 @@ export function RestartButton({
         message={t('projectDetail.messages.restartDesc')}
         type="warning"
         confirmText={t('projectDetail.actions.restart')}
+        cancelText={t('common.cancel')}
+        confirmDisabled={restartDisabled}
       />
     </>
   )
