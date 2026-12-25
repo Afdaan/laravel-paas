@@ -211,7 +211,7 @@ export interface DatabaseBackup {
 }
 
 export interface DatabaseMetrics {
-  active_connections: number;
+  active_connections: number | null;
   size_kb: number;
 }
 

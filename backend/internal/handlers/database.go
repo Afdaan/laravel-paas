@@ -8,11 +8,13 @@ package handlers
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -549,7 +551,7 @@ func (h *DatabaseHandler) DownloadBackup(c *fiber.Ctx) error {
 // GetMetrics returns active metrics like connections and size
 func (h *DatabaseHandler) GetMetrics(c *fiber.Ctx) error {
 	project, err := h.requireProjectWithDatabase(c)
-	if err != nil {
+	if err != nil || project == nil {
 		return err
 	}
 
@@ -571,75 +573,66 @@ func (h *DatabaseHandler) GetMetrics(c *fiber.Ctx) error {
 		totalSizeKB += sz
 	}
 
-	// Enforce dynamic active connections check in the engine container
+	// A failed sample must not look like an idle database.
+	var activeConnections *int
 	db, err := h.databaseService.ConnectToDatabaseInstance(instance)
-	activeConnections := 0
 	if err == nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if instance.Engine == "postgresql" {
-			// Exclude connections originating from the Runara backend itself (using secure salted app name)
-			appHash := sha256.Sum256([]byte(h.cfg.UIDSalt))
-			appName := fmt.Sprintf("paas-backend-%x", appHash[:8])
-
-			_ = db.QueryRowContext(ctx, "SELECT count(*) FROM pg_stat_activity WHERE datname = $1 AND application_name != $2", instance.Name, appName).Scan(&activeConnections)
-		} else {
-			// MySQL: Exclude connections originating from the backend container IP
-			rows, queryErr := db.QueryContext(ctx, "SELECT HOST FROM information_schema.processlist WHERE db = ?", instance.Name)
-			if queryErr == nil {
-				defer rows.Close()
-
-				// Thread-safely cache backend IPs to avoid costly interface lookups on every poll
-				h.ipsOnce.Do(func() {
-					if addrs, errIP := net.InterfaceAddrs(); errIP == nil {
-						for _, addr := range addrs {
-							if ipnet, ok := addr.(*net.IPNet); ok && !ipnet.IP.IsLoopback() {
-								if ipnet.IP.To4() != nil {
-									h.localIPs = append(h.localIPs, ipnet.IP.String())
-								}
-							}
-						}
-					}
-				})
-
-				for rows.Next() {
-					var host string
-					if errScan := rows.Scan(&host); errScan == nil {
-						clientIP := host
-						if idx := strings.Index(host, ":"); idx != -1 {
-							clientIP = host[:idx]
-						}
-
-						isBackend := false
-						if clientIP == "localhost" || clientIP == "127.0.0.1" {
-							isBackend = true
-						} else {
-							for _, ip := range h.localIPs {
-								if clientIP == ip {
-									isBackend = true
-									break
-								}
-							}
-						}
-
-						if !isBackend {
-							activeConnections++
-						}
-					}
-				}
-
-				// Verify if any connection error occurred during iteration
-				if errErr := rows.Err(); errErr != nil {
-					slog.Warn("Error occurred during processlist iteration", "db", instance.Name, "error", errErr)
-				}
-			}
-		}
+		activeConnections, err = h.activeConnections(c.UserContext(), db, instance)
 	}
-
+	if err != nil {
+		slog.Warn("Database connection count unavailable", "project_id", project.ID, "engine", instance.Engine, "error_type", fmt.Sprintf("%T", err))
+	}
 	return c.JSON(fiber.Map{
 		"active_connections": activeConnections,
 		"size_kb":            totalSizeKB,
 	})
+}
+
+func (h *DatabaseHandler) activeConnections(ctx context.Context, db *sql.DB, instance *models.DatabaseInstance) (*int, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	var count int
+	if instance.Engine == "postgresql" {
+		appHash := sha256.Sum256([]byte(h.cfg.UIDSalt))
+		appName := fmt.Sprintf("paas-backend-%x", appHash[:8])
+		err := db.QueryRowContext(ctx, "SELECT count(*) FROM pg_stat_activity WHERE datname = $1 AND application_name != $2", instance.Name, appName).Scan(&count)
+		if err != nil {
+			return nil, err
+		}
+		return &count, nil
+	}
+
+	rows, err := db.QueryContext(ctx, "SELECT HOST FROM information_schema.processlist WHERE db = ?", instance.Name)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	// Exclude the backend's own connections without enumerating interfaces on every poll.
+	h.ipsOnce.Do(func() {
+		if addrs, err := net.InterfaceAddrs(); err == nil {
+			for _, addr := range addrs {
+				if ipnet, ok := addr.(*net.IPNet); ok && !ipnet.IP.IsLoopback() && ipnet.IP.To4() != nil {
+					h.localIPs = append(h.localIPs, ipnet.IP.String())
+				}
+			}
+		}
+	})
+	for rows.Next() {
+		var host string
+		if err := rows.Scan(&host); err != nil {
+			return nil, err
+		}
+		clientIP, _, _ := strings.Cut(host, ":")
+		if clientIP != "localhost" && clientIP != "127.0.0.1" && !slices.Contains(h.localIPs, clientIP) {
+			count++
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return &count, nil
 }
 
 // TransferDatabase transfers database instance from one project to another project

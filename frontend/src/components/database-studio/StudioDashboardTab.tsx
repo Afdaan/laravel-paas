@@ -17,6 +17,7 @@ import {
 import { Card } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import {
   Select,
@@ -31,12 +32,20 @@ import { useStudio } from './StudioContext'
 import { DatabaseEngineIcon, getEngineDisplayName } from './utils'
 import { Project } from '../../types'
 
+function formatSizeKb(sizeKb: number): string {
+  if (sizeKb >= 1024) {
+    return `${(sizeKb / 1024).toFixed(1)} MB`
+  }
+  return `${Math.round(sizeKb)} KB`
+}
+
 export function StudioDashboardTab() {
   const {
     id,
     dbOverview,
     backups,
     metrics,
+    metricsStatus,
     isActionLoading,
     setIsActionLoading,
     loadStudioData,
@@ -544,15 +553,48 @@ DB_PASSWORD=${revealPassword ? (dbOverview?.password || '') : '•••••�
               </span>
             </div>
 
-            {metrics && (() => {
-              const connectionRatio = metrics.active_connections / 15;
+            {metricsStatus === 'loading' ? (
+              <div className="space-y-4 border-t pt-4" aria-busy="true" aria-label={t('common.loading')}>
+                <div className="space-y-2">
+                  <div className="flex justify-between items-center text-xs">
+                    <span className="font-bold text-muted-foreground uppercase tracking-wider">{t('databaseStudio.dashboard.activity.connections')}</span>
+                    <Skeleton className="h-3.5 w-12" />
+                  </div>
+                  <Skeleton className="h-1.5 w-full rounded-full" />
+                </div>
+                <div className="space-y-2">
+                  <div className="flex justify-between items-center text-xs">
+                    <span className="font-bold text-muted-foreground uppercase tracking-wider">{t('databaseStudio.dashboard.activity.storageUsage')}</span>
+                    <Skeleton className="h-3.5 w-16" />
+                  </div>
+                  <Skeleton className="h-1.5 w-full rounded-full" />
+                </div>
+              </div>
+            ) : metricsStatus === 'error' || !metrics ? (
+              <div className="space-y-4 border-t pt-4">
+                <div className="flex justify-between items-center text-xs">
+                  <span className="font-bold text-muted-foreground uppercase tracking-wider">{t('databaseStudio.dashboard.activity.connections')}</span>
+                  <span className="text-xs font-medium text-muted-foreground">
+                    {t('databaseStudio.dashboard.activity.unavailable')}
+                  </span>
+                </div>
+                <div className="flex justify-between items-center text-xs">
+                  <span className="font-bold text-muted-foreground uppercase tracking-wider">{t('databaseStudio.dashboard.activity.storageUsage')}</span>
+                  <span className="text-xs font-medium text-muted-foreground">
+                    {t('databaseStudio.dashboard.activity.unavailable')}
+                  </span>
+                </div>
+              </div>
+            ) : (() => {
+              const hasActiveConnections = metrics.active_connections !== null;
+              const connectionRatio = hasActiveConnections ? Math.max(metrics.active_connections!, 0) / 15 : 0;
               const connectionColor = connectionRatio > 0.8
                 ? 'bg-destructive'
                 : connectionRatio > 0.6
                   ? 'bg-amber-500'
                   : 'bg-primary';
 
-              const storageRatio = metrics.size_kb / 1048576;
+              const storageRatio = Math.max(metrics.size_kb, 0) / 1048576;
               const storageColor = storageRatio > 0.8
                 ? 'bg-destructive'
                 : storageRatio > 0.6
@@ -565,30 +607,44 @@ DB_PASSWORD=${revealPassword ? (dbOverview?.password || '') : '•••••�
                   <div className="space-y-2">
                     <div className="flex justify-between items-center text-xs">
                       <span className="font-bold text-muted-foreground uppercase tracking-wider">{t('databaseStudio.dashboard.activity.connections')}</span>
-                      <span className="font-mono text-xs font-bold text-foreground">
-                        {metrics.active_connections} <span className="text-muted-foreground/60">/ 15</span>
-                      </span>
+                      {hasActiveConnections ? (
+                        <span className="font-mono text-xs font-bold tabular-nums text-foreground">
+                          {metrics.active_connections} <span className="text-muted-foreground/60">/ 15</span>
+                        </span>
+                      ) : (
+                        <span className="text-xs font-medium text-muted-foreground">
+                          {t('databaseStudio.dashboard.activity.unavailable')}
+                        </span>
+                      )}
                     </div>
-                    <div className="h-1.5 w-full bg-muted rounded-full overflow-hidden">
+                    {hasActiveConnections && (
                       <div
-                         className={cn("h-full transition-all duration-500", connectionColor)}
-                         style={{ width: `${Math.min(connectionRatio * 100, 100)}%` }}
-                      />
-                    </div>
+                        data-testid="connections-progress"
+                        className="h-1.5 w-full bg-muted rounded-full overflow-hidden"
+                      >
+                        <div
+                          className={cn("h-full transition-all duration-500", connectionColor)}
+                          style={{ width: `${Math.min(connectionRatio * 100, 100)}%` }}
+                        />
+                      </div>
+                    )}
                   </div>
 
                   {/* Storage Usage */}
                   <div className="space-y-2">
                     <div className="flex justify-between items-center text-xs">
                       <span className="font-bold text-muted-foreground uppercase tracking-wider">{t('databaseStudio.dashboard.activity.storageUsage')}</span>
-                      <span className="font-mono text-xs font-bold text-foreground">
-                        {dbOverview?.size || '0 KB'} <span className="text-muted-foreground/60">/ 1 GB</span>
+                      <span className="font-mono text-xs font-bold tabular-nums text-foreground">
+                        {dbOverview?.size || formatSizeKb(metrics.size_kb)} <span className="text-muted-foreground/60">/ 1 GB</span>
                       </span>
                     </div>
-                    <div className="h-1.5 w-full bg-muted rounded-full overflow-hidden">
+                    <div
+                      data-testid="storage-progress"
+                      className="h-1.5 w-full bg-muted rounded-full overflow-hidden"
+                    >
                       <div
-                         className={cn("h-full transition-all duration-500", storageColor)}
-                         style={{ width: `${Math.min(storageRatio * 100, 100)}%` }}
+                        className={cn("h-full transition-all duration-500", storageColor)}
+                        style={{ width: `${Math.min(storageRatio * 100, 100)}%` }}
                       />
                     </div>
                   </div>

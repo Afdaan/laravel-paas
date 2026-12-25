@@ -34,6 +34,7 @@ export interface StudioContextType {
   schemaData: SchemaTable[];
   backups: DatabaseBackup[];
   metrics: DatabaseMetrics | null;
+  metricsStatus: 'loading' | 'ready' | 'error';
   isActionLoading: boolean;
   setIsActionLoading: (val: boolean) => void;
   loadStudioData: (silent?: boolean) => Promise<void>;

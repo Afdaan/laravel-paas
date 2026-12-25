@@ -5,7 +5,7 @@
 // ===========================================
 
 import axios, { InternalAxiosRequestConfig, AxiosError, AxiosRequestConfig } from 'axios'
-import type { BillingOverview, BillingStatus, TopupPackage, BillingCatalogSpec, ProjectActionQueuedResponse } from '@/types'
+import type { BillingOverview, BillingStatus, TopupPackage, BillingCatalogSpec, ProjectActionQueuedResponse, DatabaseMetrics } from '@/types'
 
 interface PaasAxiosRequestConfig extends AxiosRequestConfig {
   _skipServiceUnavailableRetry?: boolean
@@ -460,7 +460,7 @@ export const databaseAPI = {
 
   // Get real-time connection metrics
   getMetrics: (projectId: number | string) =>
-    api.get(`/projects/${projectId}/database/metrics`),
+    api.get<DatabaseMetrics>(`/projects/${projectId}/database/metrics`),
 
   // Transfer database ownership to another project
   transfer: (projectId: number | string, targetProjectUid: string) =>
