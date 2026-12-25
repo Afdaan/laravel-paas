@@ -1718,16 +1718,37 @@ export const translations = {
         }
       },
       backups: {
-        title: "Database Snapshots",
-        desc: "Point-in-time database backups and snapshots",
+        title: "Database Backups",
+        desc: "Manual snapshots and eligible daily backups",
         captureBtn: "Capture Snapshot",
-        empty: "No snapshot backups captured yet.",
-        emptyDesc: "Automatic chronological cataloging has not run yet. Take a manual snapshot backup to verify catalog access.",
+        empty: "No backups yet.",
+        emptyDesc: "Capture a manual snapshot anytime to create a restore point.",
+        emptyDailyDesc: "Daily backups run starting 00:00 WIB for this plan. You can also capture a manual snapshot now.",
         capturedAt: "Captured {{time}}",
-        catalogCapacity: "Active Snapshots",
+        catalogCapacity: "Manual / Safety",
         snapshotsLabel: "snapshots",
         retentionTitle: "Backup Retention",
-        retentionDesc: "We store up to 5 active database snapshots. When the limit is reached, capturing a new snapshot automatically deletes the oldest one.",
+        retentionDesc: "Stores up to 5 latest manual or safety snapshots. Capturing a new snapshot removes the oldest one when full.",
+        dailyScheduleLabel: "Daily Schedule",
+        dailyScheduleActive: "{{days}} days",
+        dailyScheduleUnavailable: "Not active",
+        dailyScheduleUnknown: "Unavailable",
+        dailyRetentionDesc: "Runs daily starting 00:00 WIB for active eligible plans and retains daily backups for {{days}} calendar days including today (WIB), separate from manual snapshots. Failed runs retry hourly on the same WIB day only; manually deleted daily backups are not recreated for that day.",
+        dailyUnavailableDesc: "Daily backups starting 00:00 WIB are available only for active eligible database plans.",
+        dailyUnknownDesc: "Unable to verify daily backup schedule right now.",
+        dailyBadge: "Daily ({{day}})",
+        manualBadge: "Snapshot",
+        columns: {
+          fileName: "File Name",
+          status: "Status",
+          size: "Size",
+          date: "Date"
+        },
+        status: {
+          completed: "Completed",
+          pending: "In progress",
+          failed: "Failed"
+        },
         actions: {
           download: "Download",
           restore: "Restore",
@@ -1738,6 +1759,7 @@ export const translations = {
         confirmRestoreAction: "Restore Backup",
         confirmDeleteTitle: "Delete Backup Snapshot",
         confirmDeleteDesc: "Delete this backup snapshot? This is permanent.",
+        confirmDeleteDailyDesc: "Delete this daily backup? This is permanent and will not be recreated for the same WIB day.",
         confirmDeleteAction: "Delete Snapshot"
       },
     },
@@ -3901,16 +3923,37 @@ export const translations = {
         }
       },
       backups: {
-        title: "Snapshot Database",
-        desc: "Daftar backup dan snapshot database point-in-time",
+        title: "Backup Database",
+        desc: "Snapshot manual dan backup harian untuk paket yang memenuhi syarat",
         captureBtn: "Capture Snapshot",
-        empty: "Belum ada snapshot yang diambil.",
-        emptyDesc: "Snapshot otomatis belum berjalan. Lakukan capture snapshot secara manual untuk memverifikasi akses.",
+        empty: "Belum ada backup.",
+        emptyDesc: "Ambil snapshot manual kapan saja untuk membuat titik pemulihan.",
+        emptyDailyDesc: "Backup harian berjalan mulai 00:00 WIB untuk paket ini. Anda juga bisa mengambil snapshot manual sekarang.",
         capturedAt: "Diambil {{time}}",
-        catalogCapacity: "Snapshot Aktif",
+        catalogCapacity: "Manual / Safety",
         snapshotsLabel: "snapshot",
         retentionTitle: "Retensi Backup",
-        retentionDesc: "Sistem menyimpan hingga maksimal 5 snapshot database aktif. Jika batas terlampaui, pembuatan snapshot baru akan otomatis menghapus snapshot tertua.",
+        retentionDesc: "Menyimpan hingga 5 snapshot manual atau safety terbaru. Saat penuh, snapshot baru otomatis menggantikan yang terlama.",
+        dailyScheduleLabel: "Jadwal Harian",
+        dailyScheduleActive: "{{days}} hari",
+        dailyScheduleUnavailable: "Tidak aktif",
+        dailyScheduleUnknown: "Tidak tersedia",
+        dailyRetentionDesc: "Berjalan harian mulai 00:00 WIB untuk paket aktif yang memenuhi syarat dengan retensi {{days}} hari kalender termasuk hari ini (WIB), terpisah dari snapshot manual. Kegagalan hanya dicoba ulang tiap jam pada hari WIB yang sama; backup harian yang dihapus manual tidak dibuat ulang di hari yang sama.",
+        dailyUnavailableDesc: "Backup harian mulai 00:00 WIB hanya tersedia untuk paket database aktif yang memenuhi syarat.",
+        dailyUnknownDesc: "Status jadwal backup harian belum dapat dipastikan saat ini.",
+        dailyBadge: "Harian ({{day}})",
+        manualBadge: "Snapshot",
+        columns: {
+          fileName: "Nama File",
+          status: "Status",
+          size: "Ukuran",
+          date: "Tanggal"
+        },
+        status: {
+          completed: "Selesai",
+          pending: "Diproses",
+          failed: "Gagal"
+        },
         actions: {
           download: "Unduh",
           restore: "Restore",
@@ -3921,6 +3964,7 @@ export const translations = {
         confirmRestoreAction: "Restore Snapshot",
         confirmDeleteTitle: "Hapus Snapshot",
         confirmDeleteDesc: "Yakin ingin menghapus snapshot ini? Tindakan ini bersifat permanen.",
+        confirmDeleteDailyDesc: "Hapus backup harian ini? Tindakan ini permanen dan tidak akan dibuat ulang pada hari WIB yang sama.",
         confirmDeleteAction: "Hapus Snapshot"
       },
     },

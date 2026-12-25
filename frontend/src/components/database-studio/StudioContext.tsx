@@ -33,6 +33,7 @@ export interface StudioContextType {
   dbOverview: DatabaseInstance | null;
   schemaData: SchemaTable[];
   backups: DatabaseBackup[];
+  dailyRetentionDays: number | null | undefined;
   metrics: DatabaseMetrics | null;
   metricsStatus: 'loading' | 'ready' | 'error';
   isActionLoading: boolean;

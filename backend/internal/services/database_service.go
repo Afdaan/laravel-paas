@@ -1716,17 +1716,36 @@ func (s *DatabaseService) mapDesignerType(engine, dtype string, length int) stri
 	}
 }
 
-// ListBackups fetches history catalog of database snapshot backups
-func (s *DatabaseService) ListBackups(projectID uint) ([]models.DatabaseBackup, error) {
-	var backups []models.DatabaseBackup
-	err := s.db.Where("project_id = ?", projectID).Order("created_at DESC").Find(&backups).Error
-	return backups, err
+// Daily snapshots follow the current attachment, including backups taken while standalone.
+// Preserve the original project restriction for manual and recovery snapshots.
+func projectBackups(db *gorm.DB, projectID uint) *gorm.DB {
+	attached := db.Model(&models.DatabaseInstance{}).Select("id").Where("project_id = ?", projectID)
+	return db.Where("database_instance_id IN (?) AND (project_id = ? OR scheduled_day IS NOT NULL) AND status <> ?", attached, projectID, models.BackupStatusDeleted)
 }
 
-// GetBackupByID retrieves a specific database backup record for a project
-func (s *DatabaseService) GetBackupByID(projectID uint, backupID uint) (*models.DatabaseBackup, error) {
+func (s *DatabaseService) ListBackups(projectID uint) ([]models.DatabaseBackup, *int, error) {
+	instance, err := s.GetDatabaseInstanceByProjectID(projectID)
+	if err != nil {
+		return nil, nil, err
+	}
+	var days *int
+	if s.cfg != nil && s.cfg.BillingEnabled {
+		var plan dailyBackupTarget
+		if err := dailyBackupTargets(s.db).Where("d.id = ?", instance.ID).Scan(&plan).Error; err != nil {
+			return nil, nil, err
+		}
+		if plan.RetentionDays > 0 {
+			days = &plan.RetentionDays
+		}
+	}
+	var backups []models.DatabaseBackup
+	err = projectBackups(s.db, projectID).Where("database_instance_id = ?", instance.ID).Order("created_at DESC").Find(&backups).Error
+	return backups, days, err
+}
+
+func (s *DatabaseService) GetBackupByID(projectID, backupID uint) (*models.DatabaseBackup, error) {
 	var backup models.DatabaseBackup
-	if err := s.db.Where("id = ? AND project_id = ?", backupID, projectID).First(&backup).Error; err != nil {
+	if err := projectBackups(s.db, projectID).First(&backup, backupID).Error; err != nil {
 		return nil, err
 	}
 	return &backup, nil

@@ -59,6 +59,7 @@ function DatabaseStudio({ projectId = null, embedded = false }: DatabaseStudioPr
   const [dbOverview, setDbOverview] = useState<DatabaseInstance | null>(null)
   const [schemaData, setSchemaData] = useState<SchemaTable[]>([])
   const [backups, setBackups] = useState<DatabaseBackup[]>([])
+  const [dailyRetentionDays, setDailyRetentionDays] = useState<number | null | undefined>(undefined)
   const [metrics, setMetrics] = useState<DatabaseMetrics | null>(null)
   const [metricsStatus, setMetricsStatus] = useState<'loading' | 'ready' | 'error'>('loading')
 
@@ -111,6 +112,14 @@ function DatabaseStudio({ projectId = null, embedded = false }: DatabaseStudioPr
 
       const backupsRes = await databaseAPI.listBackups(id)
       setBackups(backupsRes.data.backups || [])
+      const rawRetentionDays = backupsRes.data.daily_retention_days
+      if (typeof rawRetentionDays === 'number' && Number.isFinite(rawRetentionDays) && rawRetentionDays > 0) {
+        setDailyRetentionDays(rawRetentionDays)
+      } else if (rawRetentionDays === null || rawRetentionDays === 0) {
+        setDailyRetentionDays(null)
+      } else {
+        setDailyRetentionDays(undefined)
+      }
 
       try {
         const metricsRes = await databaseAPI.getMetrics(id)
@@ -140,6 +149,8 @@ function DatabaseStudio({ projectId = null, embedded = false }: DatabaseStudioPr
         setMetricsStatus('error')
       }
     } catch (error) {
+      // Never claim daily backup is ineligible when load failed and schedule status is unknown.
+      setDailyRetentionDays(undefined)
       const message = t('databaseStudio.errors.connectFailed')
       setLoadError(message)
       toast.error(message)
@@ -221,6 +232,7 @@ function DatabaseStudio({ projectId = null, embedded = false }: DatabaseStudioPr
     dbOverview,
     schemaData,
     backups,
+    dailyRetentionDays,
     metrics,
     metricsStatus,
     isActionLoading,

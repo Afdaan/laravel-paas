@@ -429,24 +429,25 @@ func (h *DatabaseHandler) ExecuteDesignerAction(c *fiber.Ctx) error {
 // ListBackups returns database snapshot backup history catalog
 func (h *DatabaseHandler) ListBackups(c *fiber.Ctx) error {
 	project, err := h.requireProjectWithDatabase(c)
-	if err != nil {
+	if err != nil || project == nil {
 		return err
 	}
 
-	backups, err := h.databaseService.ListBackups(project.ID)
+	backups, days, err := h.databaseService.ListBackups(project.ID)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to list backups"})
 	}
 
 	return c.JSON(fiber.Map{
-		"backups": backups,
+		"backups":              backups,
+		"daily_retention_days": days,
 	})
 }
 
 // CreateBackup creates a new manual SQL snapshot of user database
 func (h *DatabaseHandler) CreateBackup(c *fiber.Ctx) error {
 	project, err := h.requireProjectWithDatabase(c)
-	if err != nil {
+	if err != nil || project == nil {
 		return err
 	}
 
@@ -468,7 +469,7 @@ func (h *DatabaseHandler) CreateBackup(c *fiber.Ctx) error {
 // RestoreBackup restores a database state from a catalog snapshot
 func (h *DatabaseHandler) RestoreBackup(c *fiber.Ctx) error {
 	project, err := h.requireProjectWithDatabase(c)
-	if err != nil {
+	if err != nil || project == nil {
 		return err
 	}
 
@@ -498,7 +499,7 @@ func (h *DatabaseHandler) RestoreBackup(c *fiber.Ctx) error {
 // DeleteBackup prunes a database snapshot logically and physically
 func (h *DatabaseHandler) DeleteBackup(c *fiber.Ctx) error {
 	project, err := h.requireProjectWithDatabase(c)
-	if err != nil {
+	if err != nil || project == nil {
 		return err
 	}
 
@@ -524,7 +525,7 @@ func (h *DatabaseHandler) DeleteBackup(c *fiber.Ctx) error {
 // DownloadBackup downloads a physical database snapshot backup file
 func (h *DatabaseHandler) DownloadBackup(c *fiber.Ctx) error {
 	project, err := h.requireProjectWithDatabase(c)
-	if err != nil {
+	if err != nil || project == nil {
 		return err
 	}
 

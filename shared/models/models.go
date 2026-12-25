@@ -940,13 +940,16 @@ const (
 	BackupStatusPending   DatabaseBackupStatus = "pending"
 	BackupStatusCompleted DatabaseBackupStatus = "completed"
 	BackupStatusFailed    DatabaseBackupStatus = "failed"
+	BackupStatusDeleted   DatabaseBackupStatus = "deleted"
 )
 
 // DatabaseBackup tracks point-in-time SQL snapshots for a database instance.
-// Completed backups are pruned to the five newest after successful backup or restore operations.
+// Daily backups use plan retention. Manual and recovery snapshots share a separate five-copy limit.
 type DatabaseBackup struct {
 	ID                 uint                 `gorm:"primaryKey" json:"id"`
-	DatabaseInstanceID uint                 `gorm:"not null;index" json:"database_instance_id"`
+	DatabaseInstanceID uint                 `gorm:"not null;index;uniqueIndex:uni_database_backup_day" json:"database_instance_id"`
+	DumpSHA256         string               `gorm:"size:64" json:"-"`
+	ScheduledDay       *string              `gorm:"size:10;uniqueIndex:uni_database_backup_day" json:"scheduled_day,omitempty"`
 	DatabaseInstance   DatabaseInstance     `gorm:"foreignKey:DatabaseInstanceID" json:"database_instance,omitempty"`
 	ProjectID          *uint                `gorm:"index" json:"project_id,omitempty"`
 	Name               string               `gorm:"size:255;not null" json:"name"`

@@ -5,7 +5,7 @@
 // ===========================================
 
 import axios, { InternalAxiosRequestConfig, AxiosError, AxiosRequestConfig } from 'axios'
-import type { BillingOverview, BillingStatus, TopupPackage, BillingCatalogSpec, ProjectActionQueuedResponse, DatabaseMetrics } from '@/types'
+import type { BillingOverview, BillingStatus, TopupPackage, BillingCatalogSpec, ProjectActionQueuedResponse, DatabaseMetrics, DatabaseBackupListResponse } from '@/types'
 
 interface PaasAxiosRequestConfig extends AxiosRequestConfig {
   _skipServiceUnavailableRetry?: boolean
@@ -440,7 +440,7 @@ export const databaseAPI = {
 
   // List backup snapshots
   listBackups: (projectId: number | string) =>
-    api.get(`/projects/${projectId}/database/backups`),
+    api.get<DatabaseBackupListResponse>(`/projects/${projectId}/database/backups`),
 
   // Create manual backup snapshot
   createBackup: (projectId: number | string) =>

@@ -3,6 +3,7 @@ package services
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -22,7 +23,7 @@ import (
 )
 
 const (
-	databaseBackupRetention        = 5
+	manualBackupRetention          = 5
 	databaseBackupOperationTimeout = 45 * time.Minute
 	databaseBackupCommandTimeout   = 11 * time.Minute
 	databaseCommandErrorLimit      = 4 * 1024
@@ -138,13 +139,16 @@ func (s *DatabaseService) CreateBackup(projectID uint) (*models.DatabaseBackup, 
 			return fmt.Errorf("reload database instance for backup: %w", err)
 		}
 		var createErr error
-		backup, createErr = s.createBackupLocked(ctx, lockDB, projectID, &lockedInstance, true)
+		backup, createErr = s.createBackupLocked(ctx, lockDB, &lockedInstance, nil)
+		if createErr == nil {
+			s.pruneOldBackupsLocked(lockDB, &lockedInstance)
+		}
 		return createErr
 	})
 	return backup, err
 }
 
-func (s *DatabaseService) createBackupLocked(ctx context.Context, db *gorm.DB, projectID uint, instance *models.DatabaseInstance, prune bool) (*models.DatabaseBackup, error) {
+func (s *DatabaseService) createBackupLocked(ctx context.Context, db *gorm.DB, instance *models.DatabaseInstance, day *string) (*models.DatabaseBackup, error) {
 	backupDir, err := s.secureBackupDirectory(instance)
 	if err != nil {
 		return nil, err
@@ -158,7 +162,8 @@ func (s *DatabaseService) createBackupLocked(ctx context.Context, db *gorm.DB, p
 	backupPath := filepath.Join(backupDir, backupName)
 	backup := &models.DatabaseBackup{
 		DatabaseInstanceID: instance.ID,
-		ProjectID:          &projectID,
+		ProjectID:          instance.ProjectID,
+		ScheduledDay:       day,
 		Name:               backupName,
 		Path:               backupPath,
 		Size:               "0 KB",
@@ -174,38 +179,56 @@ func (s *DatabaseService) createBackupLocked(ctx context.Context, db *gorm.DB, p
 		return nil, s.failBackup(db, backup, fmt.Errorf("create temporary backup file: %w", err))
 	}
 	tempPath := tempFile.Name()
-	if closeErr := tempFile.Close(); closeErr != nil {
-		_ = os.Remove(tempPath)
-		return nil, s.failBackup(db, backup, fmt.Errorf("close temporary backup file: %w", closeErr))
-	}
 	defer os.Remove(tempPath)
-
-	if err := s.writeNativeBackup(ctx, instance, tempPath); err != nil {
+	var output io.Writer = tempFile
+	digest := sha256.New()
+	if day != nil {
+		output = io.MultiWriter(tempFile, digest)
+	}
+	if err := s.writeNativeBackup(ctx, instance, tempFile, output); err != nil {
 		return nil, s.failBackup(db, backup, fmt.Errorf("create native database backup: %w", err))
 	}
 	if err := validateNativeBackupFile(instance.Engine, tempPath); err != nil {
 		return nil, s.failBackup(db, backup, err)
 	}
+	// Persist the digest before publication so a crash cannot promote a truncated dump.
+	if day != nil {
+		backup.DumpSHA256 = fmt.Sprintf("%x", digest.Sum(nil))
+		result := db.Model(backup).Where("status = ?", models.BackupStatusPending).Update("dump_sha256", backup.DumpSHA256)
+		if result.Error != nil {
+			return nil, s.failBackup(db, backup, result.Error)
+		}
+		if result.RowsAffected != 1 {
+			return nil, errors.New("backup is no longer pending")
+		}
+	}
 	if err := os.Rename(tempPath, backupPath); err != nil {
 		return nil, s.failBackup(db, backup, fmt.Errorf("publish database backup: %w", err))
 	}
 
-	info, err := os.Stat(backupPath)
-	if err != nil {
-		_ = os.Remove(backupPath)
-		return nil, s.failBackup(db, backup, fmt.Errorf("stat database backup: %w", err))
-	}
-	backup.Size = formatBackupSize(info.Size())
-	backup.Status = models.BackupStatusCompleted
-	if err := db.Model(backup).Updates(map[string]any{"size": backup.Size, "status": backup.Status}).Error; err != nil {
-		_ = os.Remove(backupPath)
-		return nil, s.failBackup(db, backup, fmt.Errorf("finalize database backup record: %w", err))
-	}
-
-	if prune {
-		s.pruneOldBackupsLocked(db, instance)
+	// Leave the published file intact if the catalog write fails or its outcome is unknown.
+	if err := finalizeBackup(db, backup); err != nil {
+		return nil, err
 	}
 	return backup, nil
+}
+
+func finalizeBackup(db *gorm.DB, backup *models.DatabaseBackup) error {
+	info, err := os.Stat(backup.Path)
+	if err != nil {
+		return fmt.Errorf("stat database backup: %w", err)
+	}
+	size := formatBackupSize(info.Size())
+	result := db.Model(backup).Where("status = ?", models.BackupStatusPending).
+		Updates(map[string]any{"size": size, "status": models.BackupStatusCompleted})
+	if result.Error != nil {
+		return fmt.Errorf("finalize database backup record: %w", result.Error)
+	}
+	if result.RowsAffected != 1 {
+		return errors.New("backup is no longer pending")
+	}
+	backup.Size, backup.Status = size, models.BackupStatusCompleted
+	return nil
 }
 
 func (s *DatabaseService) failBackup(db *gorm.DB, backup *models.DatabaseBackup, cause error) error {
@@ -220,17 +243,13 @@ func (s *DatabaseService) failBackup(db *gorm.DB, backup *models.DatabaseBackup,
 	return cause
 }
 
-func (s *DatabaseService) writeNativeBackup(ctx context.Context, instance *models.DatabaseInstance, path string) error {
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
-	if err != nil {
-		return err
-	}
+func (s *DatabaseService) writeNativeBackup(ctx context.Context, instance *models.DatabaseInstance, file *os.File, output io.Writer) error {
 	args, environment, err := s.nativeDumpArgs(instance)
 	if err != nil {
 		_ = file.Close()
 		return err
 	}
-	commandErr := s.runCommand(ctx, nil, file, environment, "docker", args...)
+	commandErr := s.runCommand(ctx, nil, output, environment, "docker", args...)
 	syncErr := file.Sync()
 	closeErr := file.Close()
 	if commandErr != nil {
@@ -316,7 +335,7 @@ func (s *DatabaseService) RestoreBackup(projectID uint, backupID uint) (restoreE
 			lockedInstance = updatedInstance
 		}
 		var backup models.DatabaseBackup
-		if err := lockDB.Where("id = ? AND project_id = ? AND database_instance_id = ?", backupID, projectID, lockedInstance.ID).First(&backup).Error; err != nil {
+		if err := projectBackups(lockDB, projectID).Where("id = ? AND database_instance_id = ?", backupID, lockedInstance.ID).First(&backup).Error; err != nil {
 			restoreErr = err
 		} else if backup.Status != models.BackupStatusCompleted {
 			restoreErr = apperr.New(409, "BACKUP_NOT_READY", "Backup snapshot is not completed")
@@ -331,7 +350,7 @@ func (s *DatabaseService) RestoreBackup(projectID uint, backupID uint) (restoreE
 				case "postgresql":
 					restoreErr = s.restorePostgreSQLBackup(ctx, &lockedInstance, backupPath)
 				case "mysql":
-					restoreErr = s.restoreMySQLBackup(ctx, lockDB, projectID, &lockedInstance, backupPath)
+					restoreErr = s.restoreMySQLBackup(ctx, lockDB, &lockedInstance, backupPath)
 				default:
 					restoreErr = apperr.New(400, "UNSUPPORTED_DATABASE_ENGINE", "Unsupported database engine")
 				}
@@ -370,7 +389,7 @@ func (s *DatabaseService) restorePostgreSQLBackup(ctx context.Context, instance 
 	return nil
 }
 
-func (s *DatabaseService) restoreMySQLBackup(ctx context.Context, db *gorm.DB, projectID uint, instance *models.DatabaseInstance, backupPath string) error {
+func (s *DatabaseService) restoreMySQLBackup(ctx context.Context, db *gorm.DB, instance *models.DatabaseInstance, backupPath string) error {
 	if err := s.terminateMySQLUserConnections(ctx, instance.Username); err != nil {
 		return fmt.Errorf("terminate MySQL connections before restore: %w", err)
 	}
@@ -379,7 +398,7 @@ func (s *DatabaseService) restoreMySQLBackup(ctx context.Context, db *gorm.DB, p
 		return err
 	}
 
-	safetyBackup, err := s.createBackupLocked(ctx, db, projectID, instance, false)
+	safetyBackup, err := s.createBackupLocked(ctx, db, instance, nil)
 	if err != nil {
 		return fmt.Errorf("create MySQL safety backup: %w", err)
 	}
@@ -506,18 +525,25 @@ func (s *DatabaseService) DeleteBackup(projectID uint, backupID uint) error {
 	defer cancel()
 	return WithDatabaseCleanupIdentityLock(ctx, s.db, instance.Engine, instance.Name, instance.Username, func(lockDB *gorm.DB) error {
 		var backup models.DatabaseBackup
-		if err := lockDB.Where("id = ? AND project_id = ? AND database_instance_id = ?", backupID, projectID, instance.ID).First(&backup).Error; err != nil {
+		if err := projectBackups(lockDB, projectID).Where("id = ? AND database_instance_id = ?", backupID, instance.ID).First(&backup).Error; err != nil {
 			return err
 		}
-		return s.deleteBackupLocked(lockDB, instance, &backup)
+		return s.deleteBackupLocked(lockDB, instance, &backup, backup.ScheduledDay != nil)
 	})
 }
 
-func (s *DatabaseService) deleteBackupLocked(db *gorm.DB, instance *models.DatabaseInstance, backup *models.DatabaseBackup) error {
+func (s *DatabaseService) deleteBackupLocked(db *gorm.DB, instance *models.DatabaseInstance, backup *models.DatabaseBackup, keepDay bool) error {
+	// Retain the unique day key after a user deletion so hourly sweeps cannot recreate it.
+	removeRecord := func(tx *gorm.DB) error {
+		if keepDay {
+			return tx.Model(backup).Updates(map[string]any{"status": models.BackupStatusDeleted, "path": "", "name": "", "size": "", "dump_sha256": ""}).Error
+		}
+		return tx.Delete(backup).Error
+	}
 	backupPath, err := s.validatedBackupPath(instance, backup.Path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return db.Delete(backup).Error
+			return removeRecord(db)
 		}
 		return err
 	}
@@ -525,7 +551,7 @@ func (s *DatabaseService) deleteBackupLocked(db *gorm.DB, instance *models.Datab
 	if err := os.Rename(backupPath, tombstonePath); err != nil {
 		return fmt.Errorf("hide database backup before deletion: %w", err)
 	}
-	if err := db.Transaction(func(tx *gorm.DB) error { return tx.Delete(backup).Error }); err != nil {
+	if err := db.Transaction(removeRecord); err != nil {
 		if restoreErr := os.Rename(tombstonePath, backupPath); restoreErr != nil {
 			return errors.Join(err, fmt.Errorf("restore database backup after catalog failure: %w", restoreErr))
 		}
@@ -539,13 +565,13 @@ func (s *DatabaseService) deleteBackupLocked(db *gorm.DB, instance *models.Datab
 
 func (s *DatabaseService) pruneOldBackupsLocked(db *gorm.DB, instance *models.DatabaseInstance) {
 	var backups []models.DatabaseBackup
-	if err := db.Where("database_instance_id = ? AND status = ?", instance.ID, models.BackupStatusCompleted).Order("created_at DESC, id DESC").Find(&backups).Error; err != nil {
+	if err := db.Where("database_instance_id = ? AND scheduled_day IS NULL AND status = ?", instance.ID, models.BackupStatusCompleted).Order("created_at DESC, id DESC").Find(&backups).Error; err != nil {
 		slog.Warn("Failed to inspect database backup retention", "database_id", instance.ID, "error", err)
 		return
 	}
-	for index := databaseBackupRetention; index < len(backups); index++ {
+	for index := manualBackupRetention; index < len(backups); index++ {
 		backup := backups[index]
-		if err := s.deleteBackupLocked(db, instance, &backup); err != nil {
+		if err := s.deleteBackupLocked(db, instance, &backup, false); err != nil {
 			slog.Warn("Failed to prune historical database backup", "backup_id", backup.ID, "error", err)
 		}
 	}
