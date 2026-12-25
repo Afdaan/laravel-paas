@@ -668,54 +668,37 @@ func (h *ProjectHandler) RunConsoleCommand(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{"output": output})
 }
 
-// Stop stops a project
 func (h *ProjectHandler) Stop(c *fiber.Ctx) error {
-	project, err := h.getProject(c)
-	if err != nil {
-		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "Project not found"})
-	}
-
-	if err := h.projectService.StopProject(project); err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to stop project"})
-	}
-
-	return c.JSON(fiber.Map{"message": "Project stopped successfully"})
+	return h.queueRuntimeAction(c, "stop", h.projectService.StopProject)
 }
 
-// Start starts a stopped project
 func (h *ProjectHandler) Start(c *fiber.Ctx) error {
-	project, err := h.getProject(c)
-	if err != nil {
-		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "Project not found"})
-	}
-	if err := h.requireBillingRuntimeAction(c, project); err != nil {
-		return err
-	}
-
-	if err := h.projectService.StartProject(project); err != nil {
-		slog.Error("Failed to start project", "project_id", project.ID, "error", err.Error())
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to start project"})
-	}
-
-	return c.JSON(fiber.Map{"message": "Project started successfully"})
+	return h.queueRuntimeAction(c, "start", h.projectService.StartProject)
 }
 
-// Restart restarts a project
 func (h *ProjectHandler) Restart(c *fiber.Ctx) error {
+	return h.queueRuntimeAction(c, "restart", h.projectService.RestartProject)
+}
+
+func (h *ProjectHandler) queueRuntimeAction(c *fiber.Ctx, action string, enqueue func(*models.Project) (string, error)) error {
 	project, err := h.getProject(c)
 	if err != nil {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "Project not found"})
 	}
-	if err := h.requireBillingRuntimeAction(c, project); err != nil {
-		return err
+	if action != "stop" {
+		if err := h.requireBillingRuntimeAction(c, project); err != nil {
+			return err
+		}
 	}
-
-	if err := h.projectService.RestartProject(project); err != nil {
-		slog.Error("Failed to restart project", "project_id", project.ID, "error", err.Error())
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to restart project"})
+	jobID, err := enqueue(project)
+	if errors.Is(err, projectservice.ErrDeploymentBusy) || infrastructure.IsStaleOwnerError(err) {
+		return c.Status(fiber.StatusConflict).JSON(fiber.Map{"error": "Deployment already in progress or superseded"})
 	}
-
-	return c.JSON(fiber.Map{"message": "Project restarted successfully"})
+	if err != nil {
+		slog.Error("Failed to queue runtime action", "action", action, "project_id", project.ID, "error", err)
+		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"error": "Failed to queue project " + action})
+	}
+	return c.Status(fiber.StatusAccepted).JSON(fiber.Map{"job_id": jobID, "message": "Project " + action + " queued"})
 }
 
 // Rollback restores a previous deployment instantly if cached locally or falls back to rebuild

@@ -5,7 +5,11 @@
 // ===========================================
 
 import axios, { InternalAxiosRequestConfig, AxiosError, AxiosRequestConfig } from 'axios'
-import type { BillingOverview, BillingStatus, TopupPackage, BillingCatalogSpec } from '@/types'
+import type { BillingOverview, BillingStatus, TopupPackage, BillingCatalogSpec, ProjectActionQueuedResponse } from '@/types'
+
+interface PaasAxiosRequestConfig extends AxiosRequestConfig {
+  _skipServiceUnavailableRetry?: boolean
+}
 
 // Create axios instance
 const api = axios.create({
@@ -206,7 +210,10 @@ api.interceptors.response.use(
     }
 
     // Global Server Updating/Swap handling (502 Bad Gateway / 503 Service Unavailable)
-    if (response?.status === 502 || response?.status === 503) {
+    const skipServiceUnavailableRetry =
+      response?.status === 503 &&
+      Boolean((config as PaasAxiosRequestConfig)._skipServiceUnavailableRetry)
+    if ((response?.status === 502 || response?.status === 503) && !skipServiceUnavailableRetry) {
       window.dispatchEvent(new Event('system:updating'))
 
       // Auto-Retry Logic: Retry up to 3 times if it's a transient server error
@@ -319,13 +326,13 @@ export const projectsAPI = {
     api.post(`/projects/${id}/redeploy`, null, { params: { clean: clean ? 'true' : 'false' } }),
 
   stop: (id: number | string) =>
-    api.post(`/projects/${id}/stop`),
+    api.post<ProjectActionQueuedResponse>(`/projects/${id}/stop`, undefined, { _skipServiceUnavailableRetry: true } as PaasAxiosRequestConfig),
 
   start: (id: number | string) =>
-    api.post(`/projects/${id}/start`),
+    api.post<ProjectActionQueuedResponse>(`/projects/${id}/start`, undefined, { _skipServiceUnavailableRetry: true } as PaasAxiosRequestConfig),
 
   restart: (id: number | string) =>
-    api.post(`/projects/${id}/restart`),
+    api.post<ProjectActionQueuedResponse>(`/projects/${id}/restart`, undefined, { _skipServiceUnavailableRetry: true } as PaasAxiosRequestConfig),
 
   rollback: (id: number | string, commitSHA: string) =>
     api.post(`/projects/${id}/rollback`, { commit_sha: commitSHA }),

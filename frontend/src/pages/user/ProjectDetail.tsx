@@ -42,6 +42,11 @@ import { usePolling } from '@/lib/usePolling'
 import { cn } from '@/lib/utils'
 import { DEFAULT_RUNTIME_VERSIONS, getDisplayedFramework } from '@/lib/runtimes'
 import { isValidProjectPort, projectPortInputValue, requiresWorkerOnlyConfirmation } from '@/lib/projectPort'
+import {
+  getProjectLifecycleErrorMessage,
+  getProjectLifecycleQueuedMessageKey,
+  isProjectLifecycleBusyError,
+} from '@/lib/projectLifecycle'
 import { FrameworkIcon } from '../../components/FrameworkIcon'
 import { RedeployButton } from '../../components/project/RedeployButton'
 import ProjectConsole from '../../components/project/ProjectConsole'
@@ -75,6 +80,7 @@ function StatusIndicator({ status }: { status: string }) {
     failed: { color: 'text-rose-500 bg-rose-500/10 border-rose-500/20', label: t('status.failed') },
     pending: { color: 'text-amber-500 bg-amber-500/10 border-amber-500/20', label: t('status.pending') },
     stopped: { color: 'text-slate-500 bg-slate-500/10 border-slate-500/20 dark:text-slate-400', label: t('status.stopped') },
+    starting: { color: 'text-blue-500 bg-blue-500/10 border-blue-500/20', label: t('status.starting'), pulse: true },
     restarting: { color: 'text-indigo-500 bg-indigo-500/10 border-indigo-500/20', label: t('status.restarting'), pulse: true },
   }
 
@@ -115,6 +121,7 @@ function UserProjectDetail() {
   const { uid } = useParams<{ uid: string }>()
   const navigate = useNavigate()
   const [project, setProject] = useState<Project | null>(null)
+  const [pendingLifecycleAction, setPendingLifecycleAction] = useState<'start' | 'stop' | null>(null)
   const [logs, setLogs] = useState('')
   const [stats, setStats] = useState<ProjectStats | null>(null)
   const [isLoading, setIsLoading] = useState(true)
@@ -507,7 +514,13 @@ function UserProjectDetail() {
   }, [displayedFramework, project, t])
 
   const isDeploying = Boolean(project?.deployment_status && !isTerminalDeploymentStatus(project.deployment_status))
-  const deployLocked = isDeploying || project?.status === 'queued' || project?.status === 'pending' || project?.status === 'building' || project?.status === 'restarting'
+  const deployLocked =
+    isDeploying ||
+    project?.status === 'queued' ||
+    project?.status === 'pending' ||
+    project?.status === 'building' ||
+    project?.status === 'starting' ||
+    project?.status === 'restarting'
 
   const deploymentPhase = useMemo(() => {
     if (!project?.deployment_status || !isDeploying) return null
@@ -606,7 +619,7 @@ function UserProjectDetail() {
   // Poll project details periodically during active deployments/restarts
   useEffect(() => {
     if (!project) return
-    const isDeploying = ['queued', 'pending', 'building', 'restarting'].includes(project.status) ||
+    const isDeploying = ['queued', 'pending', 'building', 'starting', 'restarting'].includes(project.status) ||
       Boolean(project.deployment_status && !isTerminalDeploymentStatus(project.deployment_status))
     if (isDeploying) {
       const interval = setInterval(() => {
@@ -750,46 +763,58 @@ function UserProjectDetail() {
   }
 
   const handleStop = async () => {
-    if (!uid) return
+    if (!uid || pendingLifecycleAction !== null || deployLocked) return
+    setPendingLifecycleAction('stop')
+    isActionPendingRef.current = true
     try {
-      await toast.promise(
-        projectsAPI.stop(uid),
-        {
-          loading: t('common.loading'),
-          success: t('projectDetail.actions.stop'),
-          error: t('common.error'),
-        },
-      )
+      const stopRequest = projectsAPI.stop(uid)
+      toast.promise(stopRequest, {
+        loading: t('common.loading'),
+        success: t(getProjectLifecycleQueuedMessageKey('stop')),
+        error: (err) => getProjectLifecycleErrorMessage(err, 'stop', t),
+      })
+      const response = await stopRequest
+      const jobId = typeof response.data?.job_id === 'string' ? response.data.job_id : undefined
+      if (jobId) {
+        onDeployQueued({ jobId })
+      }
       isActionPendingRef.current = false
       fetchProject(true)
     } catch (error: unknown) {
       isActionPendingRef.current = false
-      const axiosError = error as AxiosError
-      if (axiosError?.response?.status === 404) {
-        toast.error(t('projectDetail.messages.stopUnavailable'))
+      if (isProjectLifecycleBusyError(error)) {
+        fetchProject(true)
       }
+    } finally {
+      setPendingLifecycleAction(null)
     }
   }
 
   const handleStart = async () => {
-    if (!uid) return
+    if (!uid || pendingLifecycleAction !== null || deployLocked) return
+    setPendingLifecycleAction('start')
+    isActionPendingRef.current = true
     try {
-      await toast.promise(
-        projectsAPI.start(uid),
-        {
-          loading: t('common.loading'),
-          success: t('projectDetail.actions.start'),
-          error: t('common.error'),
-        },
-      )
+      const startRequest = projectsAPI.start(uid)
+      toast.promise(startRequest, {
+        loading: t('common.loading'),
+        success: t(getProjectLifecycleQueuedMessageKey('start')),
+        error: (err) => getProjectLifecycleErrorMessage(err, 'start', t),
+      })
+      const response = await startRequest
+      const jobId = typeof response.data?.job_id === 'string' ? response.data.job_id : undefined
+      if (jobId) {
+        onDeployQueued({ jobId })
+      }
       isActionPendingRef.current = false
       fetchProject(true)
     } catch (error: unknown) {
       isActionPendingRef.current = false
-      const axiosError = error as AxiosError
-      if (axiosError?.response?.status === 404) {
-        toast.error(t('projectDetail.messages.startUnavailable'))
+      if (isProjectLifecycleBusyError(error)) {
+        fetchProject(true)
       }
+    } finally {
+      setPendingLifecycleAction(null)
     }
   }
 
@@ -1158,7 +1183,11 @@ function UserProjectDetail() {
             <Button
               variant="outline"
               onClick={handleStart}
-              className="gap-2 border-emerald-500/30 hover:bg-emerald-500/10 text-emerald-500"
+              disabled={deployLocked || pendingLifecycleAction !== null}
+              className={cn(
+                "gap-2 border-emerald-500/30 hover:bg-emerald-500/10 text-emerald-500",
+                (deployLocked || pendingLifecycleAction !== null) && "opacity-40"
+              )}
             >
               <Play className="w-4 h-4" />
               {t('projectDetail.actions.start')}
@@ -1167,19 +1196,25 @@ function UserProjectDetail() {
             <Button
               variant="outline"
               onClick={handleStop}
-              disabled={deployLocked}
-              className={cn("gap-2", deployLocked && "opacity-40")}
+              disabled={deployLocked || pendingLifecycleAction !== null}
+              className={cn("gap-2", (deployLocked || pendingLifecycleAction !== null) && "opacity-40")}
             >
               <Power className="w-4 h-4" />
               {t('projectDetail.actions.stop')}
-              </Button>
+            </Button>
           )}
 
           <RestartButton
             projectId={uid || ''}
             status={project.status}
+            deploymentStatus={project.deployment_status}
             onStarted={() => onActionStarted('restarting')}
+            onQueued={onDeployQueued}
             onSuccess={() => {
+              isActionPendingRef.current = false
+              fetchProject(true)
+            }}
+            onError={() => {
               isActionPendingRef.current = false
               fetchProject(true)
             }}

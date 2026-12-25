@@ -5,13 +5,19 @@ import { projectsAPI } from '../../services/api'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { useState } from 'react'
+import { isTerminalDeploymentStatus } from './projectCreationContext'
+import {
+  getProjectLifecycleErrorMessage,
+  getProjectLifecycleQueuedMessageKey,
+} from '@/lib/projectLifecycle'
 import ConfirmationModal from '../ConfirmationModal'
-import { AxiosError } from 'axios'
 
 interface RestartButtonProps {
   projectId: string
   status: string
+  deploymentStatus?: string
   onStarted?: () => void
+  onQueued?: (deployment: { jobId: string }) => void
   onSuccess?: () => void
   onError?: (error: unknown) => void
   className?: string
@@ -22,7 +28,9 @@ interface RestartButtonProps {
 export function RestartButton({
   projectId,
   status,
+  deploymentStatus,
   onStarted,
+  onQueued,
   onSuccess,
   onError,
   className,
@@ -31,8 +39,17 @@ export function RestartButton({
 }: RestartButtonProps) {
   const { t } = useTranslation()
   const [isConfirmOpen, setIsConfirmOpen] = useState(false)
+  const [isSubmitting, setIsSubmitting] = useState(false)
 
-  const deployLocked = status === 'queued' || status === 'pending' || status === 'building' || status === 'restarting'
+  const isCurrentlyDeploying = Boolean(deploymentStatus && !isTerminalDeploymentStatus(deploymentStatus))
+  const deployLocked =
+    isSubmitting ||
+    isCurrentlyDeploying ||
+    status === 'queued' ||
+    status === 'pending' ||
+    status === 'building' ||
+    status === 'starting' ||
+    status === 'restarting'
 
   const handleRestart = async (e: React.MouseEvent) => {
     e.preventDefault()
@@ -40,7 +57,7 @@ export function RestartButton({
     if (!projectId) return
 
     if (deployLocked) {
-      return // Can't restart while building
+      return // Can't restart while another deployment or lifecycle job is active
     }
 
     setIsConfirmOpen(true)
@@ -48,24 +65,26 @@ export function RestartButton({
 
   const confirmRestart = async () => {
     setIsConfirmOpen(false)
+    setIsSubmitting(true)
     if (onStarted) onStarted()
 
     try {
-      await toast.promise(
-        projectsAPI.restart(projectId),
-        {
-          loading: t('common.loading'),
-          success: t('projectDetail.actions.restartStarted'),
-          error: t('common.error'),
-        }
-      )
+      const restartRequest = projectsAPI.restart(projectId)
+      toast.promise(restartRequest, {
+        loading: t('common.loading'),
+        success: t(getProjectLifecycleQueuedMessageKey('restart')),
+        error: (err) => getProjectLifecycleErrorMessage(err, 'restart', t),
+      })
+      const response = await restartRequest
+      const jobId = typeof response.data?.job_id === 'string' ? response.data.job_id : undefined
+      if (jobId && onQueued) {
+        onQueued({ jobId })
+      }
       if (onSuccess) onSuccess()
     } catch (error: unknown) {
-      const axiosError = error as AxiosError
-      if (axiosError?.response?.status === 404) {
-        toast.error(t('projectDetail.messages.restartUnavailable'))
-      }
       if (onError) onError(error)
+    } finally {
+      setIsSubmitting(false)
     }
   }
 

@@ -922,7 +922,7 @@ func TestGuardedDeploymentAdminOverrideBeforeDBStage(t *testing.T) {
 	}
 	for _, action := range []struct {
 		name string
-		run  func(*projectservice.ProjectService, *models.Project) error
+		run  func(*projectservice.ProjectService, *models.Project) (string, error)
 	}{
 		{"stop", (*projectservice.ProjectService).StopProject},
 		{"start", (*projectservice.ProjectService).StartProject},
@@ -947,7 +947,7 @@ func TestGuardedDeploymentAdminOverrideBeforeDBStage(t *testing.T) {
 					publishAdminOverride(t, redisService, manager, project.ID, project.UserID, adminJobID)
 				},
 			})
-			if err := action.run(handler.projectService, &project); err == nil {
+			if _, err := action.run(handler.projectService, &project); err == nil {
 				t.Fatal("expected superseded producer to fail")
 			}
 			var current models.Project
@@ -1520,7 +1520,7 @@ func TestRuntimeActionInterleaving_DoesNotOverwriteNewerOrTerminalStatus(t *test
 	client.AddHook(hook)
 
 	// Handler A executes StopProject
-	err := handler.projectService.StopProject(&project)
+	_, err := handler.projectService.StopProject(&project)
 	if err != nil {
 		t.Fatalf("StopProject failed: %v", err)
 	}
@@ -1850,7 +1850,7 @@ func TestRuntimeActionPublishErrorAfterWorkerAckSucceeds(t *testing.T) {
 		name    string
 		initial models.ProjectStatus
 		result  models.ProjectStatus
-		run     func(*projectservice.ProjectService, *models.Project) error
+		run     func(*projectservice.ProjectService, *models.Project) (string, error)
 	}{
 		{"stop", models.StatusRunning, models.StatusStopped, (*projectservice.ProjectService).StopProject},
 		{"start", models.StatusStopped, models.StatusRunning, (*projectservice.ProjectService).StartProject},
@@ -1878,7 +1878,7 @@ func TestRuntimeActionPublishErrorAfterWorkerAckSucceeds(t *testing.T) {
 					}
 				},
 			})
-			if err := action.run(handler.projectService, &project); err != nil {
+			if _, err := action.run(handler.projectService, &project); err != nil {
 				t.Fatalf("completed action returned publish failure: %v", err)
 			}
 			var current models.Project
@@ -1903,7 +1903,7 @@ func TestRuntimeActionPublishFailureRestoresPriorStatus(t *testing.T) {
 	actions := []struct {
 		name    string
 		initial models.ProjectStatus
-		run     func(*projectservice.ProjectService, *models.Project) error
+		run     func(*projectservice.ProjectService, *models.Project) (string, error)
 	}{
 		{"stop", models.StatusRunning, (*projectservice.ProjectService).StopProject},
 		{"start", models.StatusStopped, (*projectservice.ProjectService).StartProject},
@@ -1932,7 +1932,7 @@ func TestRuntimeActionPublishFailureRestoresPriorStatus(t *testing.T) {
 					}
 				}
 				client.AddHook(hook)
-				if err := action.run(handler.projectService, &project); err == nil {
+				if _, err := action.run(handler.projectService, &project); err == nil {
 					t.Fatal("expected enqueue failure")
 				}
 				var current models.Project
@@ -1975,7 +1975,7 @@ func TestRuntimeActionFailureDoesNotRestoreOverSuccessor(t *testing.T) {
 		skipServer: true,
 		injectErr:  fmt.Errorf("old job publish rejected"),
 	})
-	if err := handler.projectService.StopProject(&project); err == nil {
+	if _, err := handler.projectService.StopProject(&project); err == nil {
 		t.Fatal("expected old job publish error")
 	}
 	var current models.Project
@@ -1984,5 +1984,94 @@ func TestRuntimeActionFailureDoesNotRestoreOverSuccessor(t *testing.T) {
 	}
 	if current.Status != models.StatusStarting || current.DeploymentStatus != models.DepStatusQueued || current.DeploymentJobID == nil || *current.DeploymentJobID != "successor-job" {
 		t.Fatalf("old job overwrote successor: status=%s deployment=%s job=%v", current.Status, current.DeploymentStatus, current.DeploymentJobID)
+	}
+}
+
+func TestRuntimeActionAdmission(t *testing.T) {
+	for _, tc := range []struct {
+		action, scenario string
+		want             int
+	}{
+		{"start", "queued", 202}, {"restart", "queued", 202}, {"stop", "queued", 202},
+		{"stop", "busy", 409}, {"restart", "publish failure", 503},
+		{"start", "suspended", 402}, {"restart", "suspended", 402},
+	} {
+		t.Run(tc.action+"/"+tc.scenario, func(t *testing.T) {
+			addr := os.Getenv("REDIS_TEST_ADDR")
+			if addr == "" && tc.scenario != "suspended" {
+				t.Skip("set REDIS_TEST_ADDR to an isolated Redis instance")
+			}
+			client := redis.NewClient(&redis.Options{Addr: addr, DB: 15})
+			t.Cleanup(func() { _ = client.Close() })
+			h, p, user, db, _, queue := setupRequeueTest(t, client)
+			initial := models.StatusRunning
+			if tc.action == "start" {
+				initial = models.StatusStopped
+			}
+			if err := db.Model(&p).Update("status", initial).Error; err != nil {
+				t.Fatal(err)
+			}
+			switch tc.scenario {
+			case "busy":
+				if token, err := queue.ReserveDeployment(p.ID); err != nil || token == "" {
+					t.Fatalf("reserve: %v", err)
+				}
+			case "publish failure":
+				busy := false
+				client.AddHook(adminRequeueFaultHook{inProgress: &busy, skipServer: true, injectErr: errors.New("publish failed")})
+			case "suspended":
+				h.cfg.BillingEnabled = true
+				h.cfg.BillingDeployBlockDays = 1
+				if err := db.AutoMigrate(&models.BillableResource{}); err != nil {
+					t.Fatal(err)
+				}
+				if err := db.Create(&models.BillableResource{UserID: user.ID, Type: models.BillableTypeProject, ResourceID: p.ID, BillingStatus: models.BillableResourceStatusSuspended}).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			app := fiber.New(fiber.Config{ErrorHandler: githubhandlers.ErrorHandler})
+			app.Use(func(c *fiber.Ctx) error {
+				c.Locals("user_id", user.ID)
+				c.Locals("role", string(models.RoleUser))
+				return c.Next()
+			})
+			app.Post("/:id/start", h.Start)
+			app.Post("/:id/stop", h.Stop)
+			app.Post("/:id/restart", h.Restart)
+			res, err := app.Test(httptest.NewRequest(http.MethodPost, "/"+p.UID+"/"+tc.action, nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer res.Body.Close()
+			var body struct {
+				JobID   string `json:"job_id"`
+				Message string
+			}
+			if err := json.NewDecoder(res.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			if res.StatusCode != tc.want {
+				t.Fatalf("got %d want %d: %+v", res.StatusCode, tc.want, body)
+			}
+			if tc.want != 202 {
+				if body.JobID != "" {
+					t.Fatal("rejected action returned job ID")
+				}
+				return
+			}
+			var current models.Project
+			if err := db.First(&current, p.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			if current.DeploymentStatus != models.DepStatusQueued || current.DeploymentJobID == nil || *current.DeploymentJobID != body.JobID || !strings.Contains(body.Message, "queued") {
+				t.Fatalf("unexpected admission: %+v", body)
+			}
+			if tc.action == "stop" && current.Status != initial {
+				t.Fatal("stop reported completion before worker")
+			}
+			if ok, err := queue.HasDeploymentJob(body.JobID); err != nil || !ok {
+				t.Fatalf("job missing: %v", err)
+			}
+		})
 	}
 }

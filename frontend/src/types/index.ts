@@ -65,7 +65,7 @@ export interface Project {
   branch: string;
   php_version: string;
   port?: number | null;
-  status: 'running' | 'stopped' | 'error' | 'deploying' | 'building' | 'failed' | 'pending' | 'queued' | 'restarting';
+  status: 'running' | 'stopped' | 'error' | 'deploying' | 'building' | 'failed' | 'pending' | 'queued' | 'starting' | 'restarting';
   subdomain?: string;
   url?: string;
   user?: User;
@@ -111,6 +111,11 @@ export interface Project {
   deployment_message?: string;
   deployment_progress?: number;
   created_at: string;
+}
+
+export interface ProjectActionQueuedResponse {
+  job_id: string;
+  message: string;
 }
 
 export interface DeploymentEvent {

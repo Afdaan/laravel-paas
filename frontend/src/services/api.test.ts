@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { AxiosError } from 'axios'
-import api, { getCSRFToken, getRetryAfterSeconds, isSessionExpiredError } from './api'
+import api, { getCSRFToken, getRetryAfterSeconds, isSessionExpiredError, projectsAPI } from './api'
 
 describe('getRetryAfterSeconds helper', () => {
   it('uses Retry-After response header as source of truth', () => {
@@ -345,5 +345,43 @@ describe('API interceptor recent-auth 403 recovery', () => {
 
     await expect(api.get('/projects')).rejects.toThrow()
     expect(dispatchSpy).toHaveBeenCalledWith(expect.objectContaining({ type: 'auth:expired' }))
+  })
+
+  it('accepts HTTP 202 queued payload for project start/stop/restart and does not retry or emit system:updating on 503', async () => {
+    const dispatchSpy = vi.spyOn(window, 'dispatchEvent')
+    let callCount = 0
+
+    api.defaults.adapter = async (config) => {
+      callCount++
+      return {
+        data: { job_id: 'job-202', message: 'Queued' },
+        status: 202,
+        statusText: 'Accepted',
+        headers: {},
+        config,
+      }
+    }
+
+    const startRes = await projectsAPI.start('proj-1')
+    expect(startRes.status).toBe(202)
+    expect(startRes.data).toEqual({ job_id: 'job-202', message: 'Queued' })
+
+    callCount = 0
+    api.defaults.adapter = async (config) => {
+      callCount++
+      const error = new AxiosError('Service Unavailable', 'ERR_BAD_RESPONSE', config, null, {
+        status: 503,
+        statusText: 'Service Unavailable',
+        headers: {},
+        config,
+        data: { error: 'Failed to publish lifecycle job' },
+      })
+      return Promise.reject(error)
+    }
+
+    await expect(projectsAPI.stop('proj-1')).rejects.toThrow()
+    await expect(projectsAPI.restart('proj-1')).rejects.toThrow()
+    expect(callCount).toBe(2)
+    expect(dispatchSpy).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'system:updating' }))
   })
 })

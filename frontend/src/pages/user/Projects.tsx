@@ -88,6 +88,7 @@ const StatusBadge = ({ status }: { status: Project['status'] }) => {
     failed: { badge: 'border-rose-500/20 bg-rose-500/10 text-rose-700 dark:text-rose-300', dot: 'bg-rose-500', label: t('status.failed') },
     error: { badge: 'border-rose-500/20 bg-rose-500/10 text-rose-700 dark:text-rose-300', dot: 'bg-rose-500', label: t('status.failed') },
     stopped: { badge: 'border-slate-500/20 bg-slate-500/10 text-slate-700 dark:text-slate-300', dot: 'bg-slate-500', label: t('status.stopped') },
+    starting: { badge: 'border-blue-500/20 bg-blue-500/10 text-blue-700 dark:text-blue-300', dot: 'bg-blue-500', label: t('status.starting') },
     restarting: { badge: 'border-indigo-500/20 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300', dot: 'bg-indigo-500', label: t('status.restarting') },
   }
 
@@ -222,11 +223,13 @@ function ProjectCard({ project, onNavigate, onDelete, onActionStarted, onSuccess
             <RestartButton
               projectId={project.uid}
               status={project.status}
+              deploymentStatus={project.deployment_status}
               variant="ghost"
               size="icon"
               className="h-9 w-9 rounded-full text-muted-foreground transition-colors duration-150 hover:text-foreground"
               onStarted={() => onActionStarted(project.uid, 'restarting')}
               onSuccess={onSuccess}
+              onError={onSuccess}
             />
             <RedeployButton
               projectId={project.uid}
