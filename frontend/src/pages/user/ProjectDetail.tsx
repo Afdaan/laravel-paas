@@ -42,6 +42,11 @@ import { usePolling } from '@/lib/usePolling'
 import { cn } from '@/lib/utils'
 import { DEFAULT_RUNTIME_VERSIONS, getDisplayedFramework } from '@/lib/runtimes'
 import { isValidProjectPort, projectPortInputValue, requiresWorkerOnlyConfirmation } from '@/lib/projectPort'
+import {
+  getProjectLifecycleErrorMessage,
+  getProjectLifecycleQueuedMessageKey,
+  isProjectLifecycleBusyError,
+} from '@/lib/projectLifecycle'
 import { FrameworkIcon } from '../../components/FrameworkIcon'
 import { RedeployButton } from '../../components/project/RedeployButton'
 import ProjectConsole from '../../components/project/ProjectConsole'
@@ -75,6 +80,7 @@ function StatusIndicator({ status }: { status: string }) {
     failed: { color: 'text-rose-500 bg-rose-500/10 border-rose-500/20', label: t('status.failed') },
     pending: { color: 'text-amber-500 bg-amber-500/10 border-amber-500/20', label: t('status.pending') },
     stopped: { color: 'text-slate-500 bg-slate-500/10 border-slate-500/20 dark:text-slate-400', label: t('status.stopped') },
+    starting: { color: 'text-blue-500 bg-blue-500/10 border-blue-500/20', label: t('status.starting'), pulse: true },
     restarting: { color: 'text-indigo-500 bg-indigo-500/10 border-indigo-500/20', label: t('status.restarting'), pulse: true },
   }
 
@@ -115,6 +121,10 @@ function UserProjectDetail() {
   const { uid } = useParams<{ uid: string }>()
   const navigate = useNavigate()
   const [project, setProject] = useState<Project | null>(null)
+  const [pendingLifecycleAction, setPendingLifecycleAction] = useState<'start' | 'stop' | null>(null)
+  const pendingLifecycleActionRef = useRef<'start' | 'stop' | null>(null)
+  const [headerConfirmAction, setHeaderConfirmAction] = useState<'start' | 'stop' | 'delete' | null>(null)
+  const isDeletingRef = useRef(false)
   const [logs, setLogs] = useState('')
   const [stats, setStats] = useState<ProjectStats | null>(null)
   const [isLoading, setIsLoading] = useState(true)
@@ -507,7 +517,13 @@ function UserProjectDetail() {
   }, [displayedFramework, project, t])
 
   const isDeploying = Boolean(project?.deployment_status && !isTerminalDeploymentStatus(project.deployment_status))
-  const deployLocked = isDeploying || project?.status === 'queued' || project?.status === 'pending' || project?.status === 'building' || project?.status === 'restarting'
+  const deployLocked =
+    isDeploying ||
+    project?.status === 'queued' ||
+    project?.status === 'pending' ||
+    project?.status === 'building' ||
+    project?.status === 'starting' ||
+    project?.status === 'restarting'
 
   const deploymentPhase = useMemo(() => {
     if (!project?.deployment_status || !isDeploying) return null
@@ -606,7 +622,7 @@ function UserProjectDetail() {
   // Poll project details periodically during active deployments/restarts
   useEffect(() => {
     if (!project) return
-    const isDeploying = ['queued', 'pending', 'building', 'restarting'].includes(project.status) ||
+    const isDeploying = ['queued', 'pending', 'building', 'starting', 'restarting'].includes(project.status) ||
       Boolean(project.deployment_status && !isTerminalDeploymentStatus(project.deployment_status))
     if (isDeploying) {
       const interval = setInterval(() => {
@@ -750,46 +766,62 @@ function UserProjectDetail() {
   }
 
   const handleStop = async () => {
-    if (!uid) return
+    if (!uid || !project || project.status === 'stopped' || pendingLifecycleActionRef.current !== null || deployLocked || isDeletingRef.current) return
+    pendingLifecycleActionRef.current = 'stop'
+    setPendingLifecycleAction('stop')
+    isActionPendingRef.current = true
     try {
-      await toast.promise(
-        projectsAPI.stop(uid),
-        {
-          loading: t('common.loading'),
-          success: t('projectDetail.actions.stop'),
-          error: t('common.error'),
-        },
-      )
+      const stopRequest = projectsAPI.stop(uid)
+      toast.promise(stopRequest, {
+        loading: t('common.loading'),
+        success: t(getProjectLifecycleQueuedMessageKey('stop')),
+        error: (err) => getProjectLifecycleErrorMessage(err, 'stop', t),
+      })
+      const response = await stopRequest
+      const jobId = typeof response.data?.job_id === 'string' ? response.data.job_id : undefined
+      if (jobId) {
+        onDeployQueued({ jobId })
+      }
       isActionPendingRef.current = false
       fetchProject(true)
     } catch (error: unknown) {
       isActionPendingRef.current = false
-      const axiosError = error as AxiosError
-      if (axiosError?.response?.status === 404) {
-        toast.error(t('projectDetail.messages.stopUnavailable'))
+      if (isProjectLifecycleBusyError(error)) {
+        fetchProject(true)
       }
+    } finally {
+      pendingLifecycleActionRef.current = null
+      setPendingLifecycleAction(null)
     }
   }
 
   const handleStart = async () => {
-    if (!uid) return
+    if (!uid || !project || project.status !== 'stopped' || pendingLifecycleActionRef.current !== null || deployLocked || isDeletingRef.current) return
+    pendingLifecycleActionRef.current = 'start'
+    setPendingLifecycleAction('start')
+    isActionPendingRef.current = true
     try {
-      await toast.promise(
-        projectsAPI.start(uid),
-        {
-          loading: t('common.loading'),
-          success: t('projectDetail.actions.start'),
-          error: t('common.error'),
-        },
-      )
+      const startRequest = projectsAPI.start(uid)
+      toast.promise(startRequest, {
+        loading: t('common.loading'),
+        success: t(getProjectLifecycleQueuedMessageKey('start')),
+        error: (err) => getProjectLifecycleErrorMessage(err, 'start', t),
+      })
+      const response = await startRequest
+      const jobId = typeof response.data?.job_id === 'string' ? response.data.job_id : undefined
+      if (jobId) {
+        onDeployQueued({ jobId })
+      }
       isActionPendingRef.current = false
       fetchProject(true)
     } catch (error: unknown) {
       isActionPendingRef.current = false
-      const axiosError = error as AxiosError
-      if (axiosError?.response?.status === 404) {
-        toast.error(t('projectDetail.messages.startUnavailable'))
+      if (isProjectLifecycleBusyError(error)) {
+        fetchProject(true)
       }
+    } finally {
+      pendingLifecycleActionRef.current = null
+      setPendingLifecycleAction(null)
     }
   }
 
@@ -946,6 +978,7 @@ function UserProjectDetail() {
     setGithubRepoOwnerInput('')
     setGithubRepoNameInput('')
     setGitConnectionMode('manual')
+    setHeaderConfirmAction(null)
     setIsLoading(true)
     fetchProject(true)
     fetchBranches(false)
@@ -964,35 +997,78 @@ function UserProjectDetail() {
     }
   }, [project, isSettingsDirty, settingsProjectUid, applyProjectSettings])
 
-  const handleDelete = () => {
-    if (!uid) return
-    setConfirmModal({
-      title: t('projectDetail.messages.deleteConfirm'),
-      message: t('projectDetail.messages.deleteDesc'),
-      type: 'danger',
-      confirmText: t('projectDetail.actions.delete'),
-      isOpen: true,
-      onConfirm: () => {
-        setConfirmModal(prev => ({ ...prev, isOpen: false }))
-        setIsDeleting(true)
-        toast.promise(
-          projectsAPI.delete(uid)
-            .then(() => {
-              navigate('/projects')
-            })
-            .catch((err) => {
-              setIsDeleting(false)
-              throw err
-            }),
-          {
-            loading: t('projectDetail.messages.deleting') || 'Deleting project...',
-            success: t('projectDetail.messages.deleteSuccess') || 'Project deleted successfully',
-            error: t('projectDetail.messages.deleteFailed') || 'Failed to delete project',
-          }
-        )
+  const executeDelete = () => {
+    if (!uid || isDeletingRef.current) return
+    isDeletingRef.current = true
+    setIsDeleting(true)
+    toast.promise(
+      projectsAPI.delete(uid)
+        .then(() => {
+          navigate('/projects')
+        })
+        .catch((err) => {
+          isDeletingRef.current = false
+          setIsDeleting(false)
+          throw err
+        }),
+      {
+        loading: t('projectDetail.messages.deleting') || 'Deleting project...',
+        success: t('projectDetail.messages.deleteSuccess') || 'Project deleted successfully',
+        error: t('projectDetail.messages.deleteFailed') || 'Failed to delete project',
       }
-    })
+    )
   }
+
+  const isHeaderConfirmValid =
+    headerConfirmAction === 'start'
+      ? Boolean(uid && project && project.status === 'stopped' && !deployLocked && pendingLifecycleAction === null && !isDeleting)
+      : headerConfirmAction === 'stop'
+        ? Boolean(uid && project && project.status !== 'stopped' && !deployLocked && pendingLifecycleAction === null && !isDeleting)
+        : headerConfirmAction === 'delete'
+          ? Boolean(uid && project && !isDeleting)
+          : false
+
+  // Close stale header confirmation if project state changes while the dialog is open.
+  useEffect(() => {
+    if (headerConfirmAction !== null && !isHeaderConfirmValid) {
+      setHeaderConfirmAction(null)
+    }
+  }, [headerConfirmAction, isHeaderConfirmValid])
+
+  const handleHeaderConfirm = () => {
+    const action = headerConfirmAction
+    setHeaderConfirmAction(null)
+    if (!action || !isHeaderConfirmValid) return
+    if (action === 'start') {
+      void handleStart()
+    } else if (action === 'stop') {
+      void handleStop()
+    } else if (action === 'delete') {
+      executeDelete()
+    }
+  }
+
+  const headerConfirmConfig =
+    headerConfirmAction === 'start'
+      ? {
+          title: t('projectDetail.messages.startConfirm'),
+          message: t('projectDetail.messages.startDesc'),
+          type: 'info' as const,
+          confirmText: t('projectDetail.actions.start'),
+        }
+      : headerConfirmAction === 'stop'
+        ? {
+            title: t('projectDetail.messages.stopConfirm'),
+            message: t('projectDetail.messages.stopDesc'),
+            type: 'danger' as const,
+            confirmText: t('projectDetail.actions.stop'),
+          }
+        : {
+            title: t('projectDetail.messages.deleteConfirm'),
+            message: t('projectDetail.messages.deleteDesc'),
+            type: 'danger' as const,
+            confirmText: t('projectDetail.actions.delete'),
+          }
 
   if (isLoading) {
     return (
@@ -1015,6 +1091,18 @@ function UserProjectDetail() {
       <ConfirmationModal
         onClose={() => setConfirmModal(prev => ({ ...prev, isOpen: false }))}
         {...confirmModal}
+      />
+
+      <ConfirmationModal
+        isOpen={headerConfirmAction !== null}
+        onClose={() => setHeaderConfirmAction(null)}
+        onConfirm={handleHeaderConfirm}
+        title={headerConfirmConfig.title}
+        message={headerConfirmConfig.message}
+        type={headerConfirmConfig.type}
+        confirmText={headerConfirmConfig.confirmText}
+        cancelText={t('common.cancel')}
+        confirmDisabled={!isHeaderConfirmValid}
       />
 
       {/* Restarting Banner */}
@@ -1157,8 +1245,12 @@ function UserProjectDetail() {
           {isStopped ? (
             <Button
               variant="outline"
-              onClick={handleStart}
-              className="gap-2 border-emerald-500/30 hover:bg-emerald-500/10 text-emerald-500"
+              onClick={() => setHeaderConfirmAction('start')}
+              disabled={deployLocked || pendingLifecycleAction !== null || isDeleting}
+              className={cn(
+                "gap-2 border-emerald-500/30 hover:bg-emerald-500/10 text-emerald-500",
+                (deployLocked || pendingLifecycleAction !== null || isDeleting) && "opacity-40"
+              )}
             >
               <Play className="w-4 h-4" />
               {t('projectDetail.actions.start')}
@@ -1166,20 +1258,26 @@ function UserProjectDetail() {
           ) : (
             <Button
               variant="outline"
-              onClick={handleStop}
-              disabled={deployLocked}
-              className={cn("gap-2", deployLocked && "opacity-40")}
+              onClick={() => setHeaderConfirmAction('stop')}
+              disabled={deployLocked || pendingLifecycleAction !== null || isDeleting}
+              className={cn("gap-2", (deployLocked || pendingLifecycleAction !== null || isDeleting) && "opacity-40")}
             >
               <Power className="w-4 h-4" />
               {t('projectDetail.actions.stop')}
-              </Button>
+            </Button>
           )}
 
           <RestartButton
             projectId={uid || ''}
             status={project.status}
+            deploymentStatus={project.deployment_status}
             onStarted={() => onActionStarted('restarting')}
+            onQueued={onDeployQueued}
             onSuccess={() => {
+              isActionPendingRef.current = false
+              fetchProject(true)
+            }}
+            onError={() => {
               isActionPendingRef.current = false
               fetchProject(true)
             }}
@@ -1203,8 +1301,14 @@ function UserProjectDetail() {
           <Button
             variant="outline"
             size="icon"
-            onClick={handleDelete}
-            className="text-destructive hover:bg-destructive/10 hover:border-destructive/30 cursor-pointer"
+            onClick={() => setHeaderConfirmAction('delete')}
+            disabled={isDeleting}
+            title={t('projectDetail.actions.delete')}
+            aria-label={t('projectDetail.actions.delete')}
+            className={cn(
+              "text-destructive hover:bg-destructive/10 hover:border-destructive/30 cursor-pointer",
+              isDeleting && "opacity-40"
+            )}
             style={{ cursor: 'pointer' }}
           >
             <Trash2 className="w-4 h-4 cursor-pointer" style={{ cursor: 'pointer' }} />

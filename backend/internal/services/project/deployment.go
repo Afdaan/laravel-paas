@@ -35,6 +35,10 @@ func (s *ProjectService) enqueueGuardedDeployment(ctx context.Context, projectID
 	if lockToken == "" {
 		return "", ErrDeploymentBusy
 	}
+	// Only the worker can confirm the container stopped.
+	if jobType == "stop" {
+		initialStatus = []models.ProjectStatus{expected.Status}
+	}
 	var restoreStatus []models.ProjectStatus
 	if len(initialStatus) > 0 {
 		restoreStatus = []models.ProjectStatus{expected.Status, initialStatus[0]}
@@ -80,32 +84,14 @@ func (s *ProjectService) enqueueGuardedDeployment(ctx context.Context, projectID
 	return jobID, nil
 }
 
-// StopProject enqueues a stop job to the worker queue
-func (s *ProjectService) StopProject(project *models.Project) error {
-	_, err := s.EnqueueGuardedDeployment(context.Background(), project.ID, project.UserID, "stop", "Stopping container", models.StatusStopped)
-	if err != nil {
-		return err
-	}
-	project.Status = models.StatusStopped
-	return nil
+func (s *ProjectService) StopProject(project *models.Project) (string, error) {
+	return s.EnqueueGuardedDeployment(context.Background(), project.ID, project.UserID, "stop", "Project stop queued")
 }
 
-// StartProject enqueues a start job to the worker queue
-func (s *ProjectService) StartProject(project *models.Project) error {
-	_, err := s.EnqueueGuardedDeployment(context.Background(), project.ID, project.UserID, "start", "Starting container", models.StatusStarting)
-	if err != nil {
-		return err
-	}
-	project.Status = models.StatusStarting
-	return nil
+func (s *ProjectService) StartProject(project *models.Project) (string, error) {
+	return s.EnqueueGuardedDeployment(context.Background(), project.ID, project.UserID, "start", "Project start queued", models.StatusStarting)
 }
 
-// RestartProject enqueues a restart job to the worker queue
-func (s *ProjectService) RestartProject(project *models.Project) error {
-	_, err := s.EnqueueGuardedDeployment(context.Background(), project.ID, project.UserID, "restart", "Restarting container", models.StatusRestarting)
-	if err != nil {
-		return err
-	}
-	project.Status = models.StatusRestarting
-	return nil
+func (s *ProjectService) RestartProject(project *models.Project) (string, error) {
+	return s.EnqueueGuardedDeployment(context.Background(), project.ID, project.UserID, "restart", "Project restart queued", models.StatusRestarting)
 }

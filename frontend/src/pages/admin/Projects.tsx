@@ -35,6 +35,12 @@ import { Badge } from '@/components/ui/badge'
 import { Card } from '@/components/ui/card'
 import { Progress, ProgressTrack, ProgressIndicator } from '@/components/ui/progress'
 import { usePaginationScroll } from '@/lib/usePaginationScroll'
+import { isTerminalDeploymentStatus } from '@/components/project/projectCreationContext'
+import {
+  getProjectLifecycleErrorMessage,
+  getProjectLifecycleQueuedMessageKey,
+  isProjectLifecycleBusyError,
+} from '@/lib/projectLifecycle'
 import axios from 'axios'
 
 // Add stats interface
@@ -137,21 +143,28 @@ const AdminProjects = () => {
     try {
       if (action === 'start') {
         await projectsAPI.start(uid)
-        toast.success(t('projectDetail.actions.startStarted'))
+        toast.success(t(getProjectLifecycleQueuedMessageKey('start')))
       } else if (action === 'stop') {
         await projectsAPI.stop(uid)
-        toast.success(t('projectDetail.actions.stopStarted'))
+        toast.success(t(getProjectLifecycleQueuedMessageKey('stop')))
       } else if (action === 'restart') {
         await projectsAPI.restart(uid)
-        toast.success(t('projectDetail.actions.restartStarted'))
+        toast.success(t(getProjectLifecycleQueuedMessageKey('restart')))
       } else if (action === 'redeploy') {
         await projectsAPI.redeploy(uid)
         toast.success(t('projectDetail.actions.redeployStarted'))
       }
       fetchProjects()
     } catch (err: unknown) {
-      const axiosErr = err as { response?: { data?: { error?: string } } }
-      toast.error(axiosErr?.response?.data?.error || `Failed to ${action} container`)
+      if (action === 'start' || action === 'stop' || action === 'restart') {
+        toast.error(getProjectLifecycleErrorMessage(err, action, t))
+        if (isProjectLifecycleBusyError(err)) {
+          fetchProjects()
+        }
+      } else {
+        const axiosErr = err as { response?: { data?: { error?: string } } }
+        toast.error(axiosErr?.response?.data?.error || `Failed to ${action} container`)
+      }
     } finally {
       setActionLoading(prev => ({ ...prev, [key]: false }))
     }
@@ -344,7 +357,12 @@ const AdminProjects = () => {
                             size="sm"
                             className="h-8 border-rose-500/10 text-rose-500/70 hover:border-rose-500/30 hover:bg-rose-500/5 hover:text-rose-500 px-2.5 flex items-center gap-1.5 transition-colors"
                             onClick={() => handleAction(project.id, project.uid, 'stop')}
-                            disabled={actionLoading[`${project.id}-stop`]}
+                            disabled={
+                              actionLoading[`${project.id}-stop`] ||
+                              actionLoading[`${project.id}-start`] ||
+                              actionLoading[`${project.id}-restart`] ||
+                              Boolean(project.deployment_status && !isTerminalDeploymentStatus(project.deployment_status))
+                            }
                             title={t('projectDetail.actions.stop')}
                           >
                             {actionLoading[`${project.id}-stop`] ? (
@@ -362,8 +380,14 @@ const AdminProjects = () => {
                             onClick={() => handleAction(project.id, project.uid, 'start')}
                             disabled={
                               actionLoading[`${project.id}-start`] ||
+                              actionLoading[`${project.id}-stop`] ||
+                              actionLoading[`${project.id}-restart`] ||
+                              Boolean(project.deployment_status && !isTerminalDeploymentStatus(project.deployment_status)) ||
                               project.status === 'building' ||
-                              project.status === 'pending'
+                              project.status === 'pending' ||
+                              project.status === 'queued' ||
+                              project.status === 'starting' ||
+                              project.status === 'restarting'
                             }
                             title={t('projectDetail.actions.start')}
                           >
@@ -384,6 +408,9 @@ const AdminProjects = () => {
                           onClick={() => handleAction(project.id, project.uid, 'restart')}
                           disabled={
                             actionLoading[`${project.id}-restart`] ||
+                            actionLoading[`${project.id}-start`] ||
+                            actionLoading[`${project.id}-stop`] ||
+                            Boolean(project.deployment_status && !isTerminalDeploymentStatus(project.deployment_status)) ||
                             project.status !== 'running'
                           }
                           title={t('projectDetail.actions.restart')}
