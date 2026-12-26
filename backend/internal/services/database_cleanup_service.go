@@ -2,6 +2,8 @@ package services
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -242,18 +244,30 @@ func WithDatabaseCleanupIdentityLock(ctx context.Context, db *gorm.DB, engine, n
 		fmt.Sprintf("runara:database-cleanup:user:%s:%s", engine, username),
 	}
 	return db.WithContext(ctx).Connection(func(connection *gorm.DB) (lockErr error) {
+		// Connection pins a SQL session but returns a mutable GORM statement.
+		// Clone each query so filters and errors cannot leak into the next query or unlock.
+		connection = connection.Session(&gorm.Session{NewDB: true})
+		held := 0
+		defer func() {
+			releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			for i := held - 1; i >= 0; i-- {
+				if err := connection.WithContext(releaseCtx).Exec("SELECT pg_advisory_unlock(hashtextextended(?, 0))", identities[i]).Error; err != nil {
+					// Never return a session with a potentially held lock to the pool.
+					if conn, ok := connection.Statement.ConnPool.(*sql.Conn); ok {
+						_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+					}
+					lockErr = errors.Join(lockErr, fmt.Errorf("release database cleanup identity lock: %w", err))
+					return
+				}
+			}
+		}()
 		for _, identity := range identities {
 			if err := connection.Exec("SELECT pg_advisory_lock(hashtextextended(?, 0))", identity).Error; err != nil {
 				return fmt.Errorf("acquire database cleanup identity lock: %w", err)
 			}
+			held++
 		}
-		defer func() {
-			for index := len(identities) - 1; index >= 0; index-- {
-				if err := connection.Exec("SELECT pg_advisory_unlock(hashtextextended(?, 0))", identities[index]).Error; err != nil && lockErr == nil {
-					lockErr = fmt.Errorf("release database cleanup identity lock: %w", err)
-				}
-			}
-		}()
 		return fn(connection)
 	})
 }

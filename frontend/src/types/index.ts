@@ -207,11 +207,17 @@ export interface DatabaseBackup {
   name: string;
   size: string;
   status: 'pending' | 'completed' | 'failed';
+  scheduled_day?: string;
   created_at: string;
 }
 
+export interface DatabaseBackupListResponse {
+  backups: DatabaseBackup[];
+  daily_retention_days: number | null;
+}
+
 export interface DatabaseMetrics {
-  active_connections: number;
+  active_connections: number | null;
   size_kb: number;
 }
 

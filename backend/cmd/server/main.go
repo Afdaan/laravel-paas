@@ -103,6 +103,7 @@ func main() {
 	go services.NewDatabaseStatusOperationService(db).Run(billingCtx)
 	go projectServicePkg.NewDeletionDispatcher(db, redisService).Run(billingCtx)
 	if cfg.BillingEnabled {
+		go databaseService.RunDailyBackups(billingCtx)
 		walletService := billing.NewWalletService(db)
 		invoiceService := billing.NewInvoiceService(db, walletService)
 		topupService := billing.NewTopupService(db, walletService, cfg, nil)

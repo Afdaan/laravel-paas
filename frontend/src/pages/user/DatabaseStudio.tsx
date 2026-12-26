@@ -59,7 +59,9 @@ function DatabaseStudio({ projectId = null, embedded = false }: DatabaseStudioPr
   const [dbOverview, setDbOverview] = useState<DatabaseInstance | null>(null)
   const [schemaData, setSchemaData] = useState<SchemaTable[]>([])
   const [backups, setBackups] = useState<DatabaseBackup[]>([])
+  const [dailyRetentionDays, setDailyRetentionDays] = useState<number | null | undefined>(undefined)
   const [metrics, setMetrics] = useState<DatabaseMetrics | null>(null)
+  const [metricsStatus, setMetricsStatus] = useState<'loading' | 'ready' | 'error'>('loading')
 
   // Confirmation Modal state
   const [confirmModal, setConfirmModal] = useState<{
@@ -94,6 +96,8 @@ function DatabaseStudio({ projectId = null, embedded = false }: DatabaseStudioPr
     if (!id) return
     if (!silent) {
       setIsLoading(true)
+      setMetrics(null)
+      setMetricsStatus('loading')
     } else {
       setIsActionLoading(true)
     }
@@ -108,10 +112,45 @@ function DatabaseStudio({ projectId = null, embedded = false }: DatabaseStudioPr
 
       const backupsRes = await databaseAPI.listBackups(id)
       setBackups(backupsRes.data.backups || [])
+      const rawRetentionDays = backupsRes.data.daily_retention_days
+      if (typeof rawRetentionDays === 'number' && Number.isFinite(rawRetentionDays) && rawRetentionDays > 0) {
+        setDailyRetentionDays(rawRetentionDays)
+      } else if (rawRetentionDays === null || rawRetentionDays === 0) {
+        setDailyRetentionDays(null)
+      } else {
+        setDailyRetentionDays(undefined)
+      }
 
-      const metricsRes = await databaseAPI.getMetrics(id)
-      setMetrics(metricsRes.data)
+      try {
+        const metricsRes = await databaseAPI.getMetrics(id)
+        const raw = metricsRes.data as Partial<DatabaseMetrics> | null | undefined
+        const activeConnections =
+          typeof raw?.active_connections === 'number' && Number.isFinite(raw.active_connections)
+            ? raw.active_connections
+            : null
+        const sizeKb =
+          typeof raw?.size_kb === 'number' && Number.isFinite(raw.size_kb)
+            ? raw.size_kb
+            : null
+
+        if (activeConnections === null && sizeKb === null) {
+          setMetrics(null)
+          setMetricsStatus('error')
+        } else {
+          setMetrics({
+            active_connections: activeConnections,
+            size_kb: sizeKb ?? 0,
+          })
+          setMetricsStatus('ready')
+        }
+      } catch {
+        // Clear stale metrics when polling fails so previous counts are never shown as live.
+        setMetrics(null)
+        setMetricsStatus('error')
+      }
     } catch (error) {
+      // Never claim daily backup is ineligible when load failed and schedule status is unknown.
+      setDailyRetentionDays(undefined)
       const message = t('databaseStudio.errors.connectFailed')
       setLoadError(message)
       toast.error(message)
@@ -193,7 +232,9 @@ function DatabaseStudio({ projectId = null, embedded = false }: DatabaseStudioPr
     dbOverview,
     schemaData,
     backups,
+    dailyRetentionDays,
     metrics,
+    metricsStatus,
     isActionLoading,
     setIsActionLoading,
     loadStudioData,
