@@ -15,6 +15,7 @@ TARGET=${1:-"all"}
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
+source "$SCRIPT_DIR/storage-permissions.sh"
 
 # Colors for output
 RED='\033[0;31m'
@@ -64,39 +65,15 @@ TRAEFIK_DYNAMIC_DIR="${TRAEFIK_DYNAMIC_DIR:-${PROJECT_ROOT}/docker/traefik/dynam
 APP_UID="${APP_UID:-$(id -u)}"
 APP_GID="${APP_GID:-$(id -g)}"
 
-# Ensure directories exist
-sudo mkdir -p "$PROJECTS_PATH" "$DATA_PATH" "$TRAEFIK_DYNAMIC_DIR"
+# Ensure directories exist (initialize tenant storage roots only if newly created)
+sudo mkdir -p "$TRAEFIK_DYNAMIC_DIR"
+ensure_tenant_storage_root "$PROJECTS_PATH" "$APP_UID" "$APP_GID"
+ensure_tenant_storage_root "$DATA_PATH" "$APP_UID" "$APP_GID"
 sudo mkdir -p /nix /var/cache/railpacks
 sudo chmod 777 /nix /var/cache/railpacks
 
-# Deterministic storage ownership and permission repair.
-# Ensures no root-owned nested dirs block container runtime writes.
-repair_storage_permissions() {
-    local target="$1"
-    if [ ! -d "$target" ]; then
-        return
-    fi
-    sudo chown -R "${APP_UID}:${APP_GID}" "$target"
-    find "$target" -path "${PROJECTS_PATH%/}/.deployment-logs" -prune -o -type d -exec chmod 775 {} + 2>/dev/null || true
-    find "$target" -path "${PROJECTS_PATH%/}/.deployment-logs" -prune -o -type f -exec chmod 664 {} + 2>/dev/null || true
-}
-
-repair_storage_permissions "$PROJECTS_PATH"
-repair_storage_permissions "$DATA_PATH"
 sudo chown "${APP_UID}:${APP_GID}" "$TRAEFIK_DYNAMIC_DIR"
 chmod 775 "$TRAEFIK_DYNAMIC_DIR"
-
-# Repair existing per-project SQLite dirs/files to safe permissions
-if [ -d "$DATA_PATH" ]; then
-    find "$DATA_PATH" -mindepth 3 -maxdepth 3 -type d -name "storage" 2>/dev/null | while read -r storage_dir; do
-        if [ -d "$storage_dir/sqlite" ]; then
-            chmod 775 "$storage_dir/sqlite" 2>/dev/null || true
-            if [ -f "$storage_dir/sqlite/database.sqlite" ]; then
-                chmod 664 "$storage_dir/sqlite/database.sqlite" 2>/dev/null || true
-            fi
-        fi
-    done
-fi
 
 # Helper to get next numeric tag for a service
 get_next_service_tag() {

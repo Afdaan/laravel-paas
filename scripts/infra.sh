@@ -1,6 +1,7 @@
 #!/bin/bash
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/traefik-config.sh"
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/storage-permissions.sh" || exit 1
 
 # 1. Load environment variables dengan cara yang lebih bersih
 if [ -f .env ]; then
@@ -30,16 +31,11 @@ docker rm -f "$MYSQL_CONTAINER_NAME" paas-postgres "$POSTGRES_CONTAINER_NAME" pa
 # 3. Siapkan Network & Folder (Pakai sudo untuk folder agar aman dari Permission Denied)
 echo "[INFO] Preparing storage folders..."
 docker network create paas-network 2>/dev/null || true
-sudo mkdir -p storage/mysql storage/postgres storage/projects storage/data storage/sqlite
-sudo chown -R $(id -u):$(id -g) storage/  # Ubah kepemilikan ke user saat ini
-
-# Pre-create SQLite persistent directories dynamically
-if [ -d "storage/data" ]; then
-    find "storage/data" -mindepth 3 -maxdepth 3 -type d -name "storage" 2>/dev/null | while read -r storage_dir; do
-        mkdir -p "$storage_dir/sqlite"
-        chmod 777 "$storage_dir/sqlite" 2>/dev/null || true
-    done
-fi
+sudo mkdir -p storage/mysql storage/postgres storage/sqlite
+sudo chown "$(id -u):$(id -g)" storage
+sudo chown -R "$(id -u):$(id -g)" storage/mysql storage/postgres storage/sqlite
+ensure_tenant_storage_root "$(pwd)/storage/projects" "$(id -u)" "$(id -g)" || exit 1
+ensure_tenant_storage_root "$(pwd)/storage/data" "$(id -u)" "$(id -g)" || exit 1
 
 # 4. Jalankan MariaDB
 echo "[INFO] Starting MariaDB ($MYSQL_CONTAINER_NAME)..."
