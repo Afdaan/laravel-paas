@@ -12,6 +12,7 @@ GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 NC='\033[0m'
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/traefik-config.sh"
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/storage-permissions.sh"
 
 # 1. Environment & Paths
 init_vars() {
@@ -76,40 +77,16 @@ prepare_env() {
             fi
         fi
     fi
-    sudo mkdir -p "$DB_DATA_DIR" "$PG_DATA_DIR" "$USER_PG_DATA_DIR" "$REDIS_DATA_DIR" "$PROJECTS_PATH" "$DATA_PATH" "$TRAEFIK_DYNAMIC_DIR"
+    sudo mkdir -p "$DB_DATA_DIR" "$PG_DATA_DIR" "$USER_PG_DATA_DIR" "$REDIS_DATA_DIR" "$TRAEFIK_DYNAMIC_DIR"
 
     # Deployment user identity for deterministic ownership
     local APP_UID="${APP_UID:-$(id -u)}"
     local APP_GID="${APP_GID:-$(id -g)}"
 
-    sudo chown -R "${APP_UID}:${APP_GID}" "$REDIS_DATA_DIR" "$PROJECTS_PATH" "$DATA_PATH" "$TRAEFIK_DYNAMIC_DIR"
-
-    # Deterministic storage permission repair: dirs 775, files 664.
-    # Prevents root-owned nested dirs from blocking container runtime writes.
-    repair_storage_permissions() {
-        local target="$1"
-        if [ ! -d "$target" ]; then
-            return
-        fi
-        find "$target" -path "${PROJECTS_PATH%/}/.deployment-logs" -prune -o -type d -exec chmod 775 {} + 2>/dev/null || true
-        find "$target" -path "${PROJECTS_PATH%/}/.deployment-logs" -prune -o -type f -exec chmod 664 {} + 2>/dev/null || true
-    }
-
-    repair_storage_permissions "$PROJECTS_PATH"
-    repair_storage_permissions "$DATA_PATH"
+    sudo chown -R "${APP_UID}:${APP_GID}" "$REDIS_DATA_DIR" "$TRAEFIK_DYNAMIC_DIR"
+    ensure_tenant_storage_root "$PROJECTS_PATH" "$APP_UID" "$APP_GID"
+    ensure_tenant_storage_root "$DATA_PATH" "$APP_UID" "$APP_GID"
     chmod 700 "$TRAEFIK_DYNAMIC_DIR"
-
-    # Repair existing per-project SQLite dirs/files to safe permissions
-    if [ -d "$DATA_PATH" ]; then
-        find "$DATA_PATH" -mindepth 3 -maxdepth 3 -type d -name "storage" 2>/dev/null | while read -r storage_dir; do
-            if [ -d "$storage_dir/sqlite" ]; then
-                chmod 775 "$storage_dir/sqlite" 2>/dev/null || true
-                if [ -f "$storage_dir/sqlite/database.sqlite" ]; then
-                    chmod 664 "$storage_dir/sqlite/database.sqlite" 2>/dev/null || true
-                fi
-            fi
-        done
-    fi
 }
 
 # Helper to get next numeric tag for a service

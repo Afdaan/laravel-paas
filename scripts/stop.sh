@@ -12,6 +12,7 @@ GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 NC='\033[0m'
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/traefik-config.sh"
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/storage-permissions.sh"
 
 # 1. Environment & Paths Initialization
 init_vars() {
@@ -58,9 +59,14 @@ init_vars() {
 
 prepare_env() {
     docker network create paas-network 2>/dev/null || true
-    sudo mkdir -p "$DB_DATA_DIR" "$PG_DATA_DIR" "$USER_PG_DATA_DIR" "$REDIS_DATA_DIR" "$PROJECTS_PATH" "$DATA_PATH" "$TRAEFIK_DYNAMIC_DIR"
-    sudo chown -R $(id -u):$(id -g) "$REDIS_DATA_DIR" "$PROJECTS_PATH" "$DATA_PATH" "$TRAEFIK_DYNAMIC_DIR"
-    chmod 777 "$DATA_PATH"
+    sudo mkdir -p "$DB_DATA_DIR" "$PG_DATA_DIR" "$USER_PG_DATA_DIR" "$REDIS_DATA_DIR" "$TRAEFIK_DYNAMIC_DIR"
+
+    local APP_UID="${APP_UID:-$(id -u)}"
+    local APP_GID="${APP_GID:-$(id -g)}"
+
+    sudo chown -R "${APP_UID}:${APP_GID}" "$REDIS_DATA_DIR" "$TRAEFIK_DYNAMIC_DIR"
+    ensure_tenant_storage_root "$PROJECTS_PATH" "$APP_UID" "$APP_GID"
+    ensure_tenant_storage_root "$DATA_PATH" "$APP_UID" "$APP_GID"
     chmod 700 "$TRAEFIK_DYNAMIC_DIR"
 }
 
