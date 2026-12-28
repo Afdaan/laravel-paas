@@ -1,15 +1,18 @@
 package infrastructure
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"runtime"
+	"sync"
 
 	"github.com/laravel-paas/shared/config"
 	"github.com/laravel-paas/shared/models"
+	"golang.org/x/sys/unix"
 	"gorm.io/gorm"
 )
 
@@ -22,129 +25,272 @@ func NewStorageService(cfg *config.Config, db *gorm.DB) *StorageService {
 	return &StorageService{cfg: cfg, db: db}
 }
 
-// EnsurePersistentPath ensures the hierarchical data path exists on host
-func (s *StorageService) EnsurePersistentPath(project *models.Project) string {
-	path := filepath.Join(s.cfg.DataPath, models.GetUserDirName(s.db, project.UserID), project.Subdomain, "storage")
-
-	if err := os.MkdirAll(path, 0777); err != nil {
-		slog.Error("Failed to create storage path", "subdomain", project.Subdomain, "path", path, "error", err)
-	}
-
-	if project.DatabaseOption == "sqlite" {
-		sqlitePath := filepath.Join(s.cfg.DataPath, models.GetUserDirName(s.db, project.UserID), project.Subdomain, "storage", "sqlite")
-		if err := os.MkdirAll(sqlitePath, 0775); err != nil {
-			slog.Error("Failed to create sqlite path", "subdomain", project.Subdomain, "path", sqlitePath, "error", err)
-		}
-
-		// Ensure the SQLite database file exists on host so Docker bind-mounts it as a file,
-		// not a directory. This prevents the mount from hiding Laravel's database/migrations and database/seeders.
-		sqliteFile := filepath.Join(sqlitePath, "database.sqlite")
-		f, err := os.OpenFile(sqliteFile, os.O_CREATE|os.O_RDWR, 0664)
-		if err != nil {
-			slog.Error("Failed to ensure sqlite file on host", "subdomain", project.Subdomain, "path", sqliteFile, "error", err)
-		} else {
-			f.Close()
-			if err := os.Chmod(sqliteFile, 0664); err != nil {
-				slog.Error("Failed to chmod sqlite file", "subdomain", project.Subdomain, "path", sqliteFile, "error", err)
-			}
-		}
-		if err := os.Chmod(sqlitePath, 0775); err != nil {
-			slog.Error("Failed to chmod sqlite dir", "subdomain", project.Subdomain, "path", sqlitePath, "error", err)
-		}
-	}
-	// Logic: Sync new files from Git Source to Persistent Storage
-	// We use 'cp -an' to copy non-existing files and preserve attributes
-	projectSourceStorage := filepath.Join(s.cfg.ProjectsPath, models.GetUserDirName(s.db, project.UserID), project.Subdomain, "storage", "app")
-
-	if _, err := os.Stat(projectSourceStorage); err == nil {
-		slog.Info("Syncing source assets to persistent storage", "subdomain", project.Subdomain)
-		// We use -n (no-clobber) to avoid overwriting files the user/app has already created.
-		// We use -d to ensure symlinks are copied as symlinks and not followed.
-		// This prevents users from symlinking /etc/shadow into their storage and having us copy it.
-		if err := exec.Command("cp", "-and", projectSourceStorage+"/.", path).Run(); err != nil {
-			slog.Warn("Failed to sync source assets", "subdomain", project.Subdomain, "error", err)
-		}
-	}
-
-	// Always ensure public exists as it's required for storage:link
-	publicPath := filepath.Join(path, "public")
-	if err := os.MkdirAll(publicPath, 0777); err != nil {
-		slog.Warn("Failed to create public storage path", "path", publicPath, "error", err)
-	}
-
-	fullUserPath := filepath.Join(s.cfg.DataPath, models.GetUserDirName(s.db, project.UserID))
-	if err := s.ChmodRecursive(fullUserPath, 0777); err != nil {
-		slog.Error("Failed to apply storage permissions", "userId", project.UserID, "path", fullUserPath, "error", err)
-	}
-
-	// Re-apply stricter sqlite file permissions after the blanket recursive chmod.
-	// The sqlite file should be 0664 (not world-executable) for security.
-	if project.DatabaseOption == "sqlite" {
-		sqliteFile := filepath.Join(s.cfg.DataPath, models.GetUserDirName(s.db, project.UserID), project.Subdomain, "storage", "sqlite", "database.sqlite")
-		_ = os.Chmod(sqliteFile, 0664)
-	}
-
-	return path
+// StorageUser is the identity a container uses to write persistent storage.
+// UID < 0 means root.
+type StorageUser struct {
+	UID, GID int
+	Groups   []int
 }
 
-// ChmodRecursive applies permissions recursively to a path, but safely skips symbolic links
-// to prevent following them to sensitive system files.
-func (s *StorageService) ChmodRecursive(path string, mode os.FileMode) error {
-	return filepath.Walk(path, func(name string, info os.FileInfo, err error) error {
+// PreparePersistentStorage initializes only missing entries. Existing tenant data
+// may be owned by a different runtime and must not be repaired during a deploy;
+// instead the runtime user's access is verified before the container is started.
+// syncAssets copies new files from the current checkout and must only be set when
+// the image being started was built from that checkout.
+func (s *StorageService) PreparePersistentStorage(project *models.Project, resolveUser func() (StorageUser, error), syncAssets bool) (string, error) {
+	if project == nil || !filepath.IsLocal(project.Subdomain) || filepath.Base(project.Subdomain) != project.Subdomain || project.Subdomain == "." {
+		return "", fmt.Errorf("invalid project storage path")
+	}
+	user := models.GetUserDirName(s.db, project.UserID)
+	rel := filepath.Join(user, project.Subdomain, "storage")
+	if err := os.MkdirAll(s.cfg.DataPath, 0755); err != nil {
+		return "", err
+	}
+	base, err := os.OpenFile(s.cfg.DataPath, os.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return "", err
+	}
+	defer base.Close()
+	platform := storageInit{stage: fdPath(base)}
+	parent, err := platform.dir(base, user)
+	if err != nil {
+		return "", err
+	}
+	defer parent.Close()
+	dir, err := platform.dir(parent, project.Subdomain)
+	if err != nil {
+		return "", err
+	}
+	defer dir.Close()
+	tenant := storageInit{stage: fdPath(dir), user: sync.OnceValues(resolveUser)}
+	root, err := tenant.dir(dir, "storage")
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	public, err := tenant.dir(root, "public")
+	if err != nil {
+		return "", err
+	}
+	defer public.Close()
+	checks := []accessCheck{{"storage", root, rwx}, {"public", public, rwx}}
+	if project.DatabaseOption == "sqlite" {
+		db, err := tenant.dir(root, "sqlite")
 		if err != nil {
-			return err
+			return "", err
 		}
-
-		// Use Lstat to check the type of the entry without following it.
-		// Standard Walk provides info, but we re-verify with Lstat for maximum safety.
-		lInfo, err := os.Lstat(name)
+		defer db.Close()
+		if err := tenant.addFile(db, "database.sqlite", nil); err != nil {
+			return "", fmt.Errorf("prepare SQLite file: %w", err)
+		}
+		file, err := openRegular(db, "database.sqlite")
 		if err != nil {
-			return err
+			return "", fmt.Errorf("prepare SQLite file: %w", err)
 		}
-
-		// Skip symbolic links to avoid privilege escalation via symlink-to-system-file attacks.
-		// On Linux, chmod on a symlink follows it to the target.
-		if lInfo.Mode()&os.ModeSymlink != 0 {
-			return nil
-		}
-
-		return os.Chmod(name, mode)
+		defer file.Close()
+		checks = append(checks, accessCheck{"sqlite", db, rwx}, accessCheck{"database.sqlite", file, unix.R_OK | unix.W_OK})
+	}
+	owner, err := tenant.user()
+	if err != nil {
+		return "", fmt.Errorf("resolve storage owner: %w", err)
+	}
+	if err := verifyAccess(owner, checks); err != nil {
+		return "", err
+	}
+	if !syncAssets {
+		return filepath.Join(s.cfg.HostDataPath, rel), nil
+	}
+	source := filepath.Join(s.cfg.ProjectsPath, rel, "app")
+	assets, err := unix.Openat2(unix.AT_FDCWD, source, &unix.OpenHow{
+		Flags: unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC, Resolve: unix.RESOLVE_NO_SYMLINKS,
 	})
+	if err == nil {
+		src := os.NewFile(uintptr(assets), source)
+		defer src.Close()
+		if err := tenant.syncAssets(src, root); err != nil {
+			return "", fmt.Errorf("sync storage assets: %w", err)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("open storage assets: %w", err)
+	}
+	return filepath.Join(s.cfg.HostDataPath, rel), nil
 }
 
-// GetPersistentHostPath returns the path as seen by the Host OS
-func (s *StorageService) GetPersistentHostPath(project *models.Project) string {
-	s.EnsurePersistentPath(project)
-	return filepath.Join(s.cfg.HostDataPath, models.GetUserDirName(s.db, project.UserID), project.Subdomain, "storage")
+// Anchor each operation to its opened parent, including inside a live bind mount.
+func fdPath(dir *os.File) string { return fmt.Sprintf("/proc/self/fd/%d", dir.Fd()) }
+
+// Stage outside the tenant mount, then publish only if the destination is
+// still absent. A racing deployment never sees a partially initialized entry.
+type storageInit struct {
+	stage string
+	user  func() (StorageUser, error)
 }
 
-// PrepareSQLiteHostFile ensures the host sqlite directory and database file exist before Docker
-// bind-mount. Unlike EnsurePersistentPath which logs-and-continues, this returns an error so
-// callers can fail-fast and rollback the deployment instead of starting a broken container.
-func (s *StorageService) PrepareSQLiteHostFile(project *models.Project) error {
-	if project.DatabaseOption != "sqlite" {
+func (s storageInit) dir(parent *os.File, name string) (*os.File, error) {
+	path := filepath.Join(fdPath(parent), name)
+	const flags = os.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW
+	if dir, err := os.OpenFile(path, flags, 0); !os.IsNotExist(err) {
+		return dir, err
+	}
+	tmp, err := os.MkdirTemp(s.stage, ".runara-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(tmp)
+	if err := s.publish(tmp, path, 0755); err != nil {
+		return nil, err
+	}
+	return os.OpenFile(path, flags, 0)
+}
+
+func (s storageInit) publish(tmp, path string, mode os.FileMode) error {
+	if err := os.Chmod(tmp, mode); err != nil {
+		return err
+	}
+	if s.user != nil {
+		user, err := s.user()
+		if err != nil {
+			return fmt.Errorf("resolve storage owner: %w", err)
+		}
+		if err := os.Chown(tmp, user.UID, -1); err != nil {
+			return err
+		}
+	}
+	err := unix.Renameat2(unix.AT_FDCWD, tmp, unix.AT_FDCWD, path, unix.RENAME_NOREPLACE)
+	if errors.Is(err, os.ErrExist) {
 		return nil
 	}
+	return err
+}
 
-	sqliteDir := filepath.Join(s.cfg.DataPath, models.GetUserDirName(s.db, project.UserID), project.Subdomain, "storage", "sqlite")
-	if err := os.MkdirAll(sqliteDir, 0775); err != nil {
-		return fmt.Errorf("failed to create sqlite storage directory: %w", err)
+func (s storageInit) addFile(dst *os.File, name string, src io.Reader) error {
+	path := filepath.Join(fdPath(dst), name)
+	if _, err := os.Lstat(path); os.IsNotExist(err) {
+		tmp, err := os.CreateTemp(s.stage, ".runara-*")
+		if err != nil {
+			return err
+		}
+		defer os.Remove(tmp.Name())
+		if src != nil {
+			if _, err := io.Copy(tmp, src); err != nil {
+				tmp.Close()
+				return err
+			}
+		}
+		if err := tmp.Close(); err != nil {
+			return err
+		}
+		if err := s.publish(tmp.Name(), path, 0664); err != nil {
+			return err
+		}
 	}
-	if err := os.Chmod(sqliteDir, 0775); err != nil {
-		return fmt.Errorf("failed to chmod sqlite storage directory: %w", err)
-	}
-
-	sqliteFile := filepath.Join(sqliteDir, "database.sqlite")
-	f, err := os.OpenFile(sqliteFile, os.O_CREATE|os.O_RDWR, 0664)
+	info, err := os.Lstat(path)
 	if err != nil {
-		return fmt.Errorf("failed to create sqlite database file: %w", err)
+		return err
 	}
-	f.Close()
-
-	if err := os.Chmod(sqliteFile, 0664); err != nil {
-		return fmt.Errorf("failed to chmod sqlite database file: %w", err)
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("storage entry %q is not a regular file", name)
 	}
+	return nil
+}
 
+const rwx = unix.R_OK | unix.W_OK | unix.X_OK
+
+type accessCheck struct {
+	name string
+	file *os.File
+	mode uint32
+}
+
+// openRegular pins a regular file without following symlinks or opening its data.
+func openRegular(dir *os.File, name string) (*os.File, error) {
+	fd, err := unix.Openat(int(dir.Fd()), name, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	file := os.NewFile(uintptr(fd), name)
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFREG {
+		file.Close()
+		return nil, fmt.Errorf("storage entry %q is not a regular file", name)
+	}
+	return file, nil
+}
+
+// verifyAccess asks the kernel whether the runtime identity may use each pinned
+// entry. It checks DAC, ACLs, read-only mounts and immutable flags without writing
+// or changing metadata. Checks run on already opened entries, so a racing rename or
+// symlink cannot redirect them.
+func verifyAccess(user StorageUser, checks []accessCheck) error {
+	if user.UID < 0 {
+		return nil // root bypasses file permissions
+	}
+	done := make(chan error, 1)
+	go func() {
+		if user.UID != os.Geteuid() || user.GID != os.Getegid() {
+			// Credentials below are per thread. Never unlock: the thread exits with
+			// this goroutine, so no other goroutine runs with them.
+			runtime.LockOSThread()
+			if err := assumeStorageUser(user); err != nil {
+				done <- err
+				return
+			}
+		}
+		for _, c := range checks {
+			if err := unix.Faccessat2(int(c.file.Fd()), "", c.mode, unix.AT_EACCESS|unix.AT_EMPTY_PATH); err != nil {
+				done <- fmt.Errorf("storage entry %q is not accessible to runtime UID %d: %w", c.name, user.UID, err)
+				return
+			}
+		}
+		done <- nil
+	}()
+	return <-done
+}
+
+func assumeStorageUser(user StorageUser) error {
+	if err := unix.Setgroups(user.Groups); err != nil {
+		return fmt.Errorf("cannot assume runtime groups: %w", err)
+	}
+	_, _ = unix.SetfsgidRetGid(user.GID)
+	_, _ = unix.SetfsuidRetUid(user.UID)
+	// An invalid ID leaves the value unchanged and returns the current one.
+	gid, _ := unix.SetfsgidRetGid(-1)
+	uid, _ := unix.SetfsuidRetUid(-1)
+	if uid != user.UID || gid != user.GID {
+		return fmt.Errorf("cannot assume runtime UID %d GID %d", user.UID, user.GID)
+	}
+	return nil
+}
+
+func (s storageInit) syncAssets(src, dst *os.File) error {
+	entries, err := src.ReadDir(-1)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() && !entry.Type().IsRegular() {
+			continue
+		}
+		name := entry.Name()
+		input, err := os.OpenFile(filepath.Join(fdPath(src), name), os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			var child *os.File
+			child, err = s.dir(dst, name)
+			if err == nil {
+				err = s.syncAssets(input, child)
+				child.Close()
+			}
+		} else {
+			err = s.addFile(dst, name, input)
+		}
+		input.Close()
+		if err != nil {
+			return fmt.Errorf("asset %q: %w", name, err)
+		}
+	}
 	return nil
 }
 

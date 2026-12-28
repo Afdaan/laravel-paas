@@ -28,7 +28,7 @@ func TestRollbackMissingTargetNeverStartsLatest(t *testing.T) {
 func TestRollbackImageRemovedBetweenInspectAndRun(t *testing.T) {
 	dir := t.TempDir()
 	runLog := filepath.Join(dir, "run-args")
-	command := "#!/bin/sh\ncase \"$1\" in\n image) echo '{}'; exit 0;;\n run) echo \"$*\" > \"$DOCKER_TEST_RUN_LOG\"; exit 1;;\nesac\nexit 1\n"
+	command := "#!/bin/sh\ncase \"$1\" in\n image) [ '--format' = \"$3\" ] || echo '{}'; exit 0;;\n run) echo \"$*\" > \"$DOCKER_TEST_RUN_LOG\"; exit 1;;\nesac\nexit 1\n"
 	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(command), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -39,8 +39,18 @@ func TestRollbackImageRemovedBetweenInspectAndRun(t *testing.T) {
 	service := &DockerService{DockerService: sharedDocker.NewDockerService(cfg, storage, nil), cfg: cfg, storage: storage}
 	port := 8080
 	project := &models.Project{UserID: 1, Subdomain: "lost-image", LastCommitHash: strings.Repeat("a", 40), Port: &port}
+	sibling := filepath.Join(cfg.DataPath, "user-1", "other", "storage", "private")
+	if err := os.MkdirAll(filepath.Dir(sibling), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sibling, []byte("private"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := service.StartExistingImage(project, "example.test", true); err == nil {
 		t.Fatal("missing image must not start another tag")
+	}
+	if info, err := os.Stat(sibling); err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("failed rollback touched sibling: info=%v err=%v", info, err)
 	}
 	args, err := os.ReadFile(runLog)
 	if err != nil {
@@ -55,7 +65,7 @@ func TestRestartMissingCommitTagUsesServingImage(t *testing.T) {
 	dir := t.TempDir()
 	runLog := filepath.Join(dir, "run-args")
 	imageID := "sha256:" + strings.Repeat("b", 64)
-	command := "#!/bin/sh\ncase \"$1\" in\n inspect) echo \"$DOCKER_TEST_IMAGE_ID\";;\n image) exit 1;;\n run) echo \"$*\" > \"$DOCKER_TEST_RUN_LOG\"; echo new-container;;\nesac\n"
+	command := "#!/bin/sh\ncase \"$1\" in\n inspect) echo \"$DOCKER_TEST_IMAGE_ID\";;\n image) [ '--format' = \"$3\" ] || exit 1;;\n run) echo \"$*\" > \"$DOCKER_TEST_RUN_LOG\"; echo new-container;;\nesac\n"
 	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(command), 0755); err != nil {
 		t.Fatal(err)
 	}

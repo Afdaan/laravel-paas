@@ -549,7 +549,7 @@ func (s *DockerService) ExecProjectCommand(project *models.Project, command stri
 
 	// Fix permissions as root before running as www-data to avoid "Permission denied" errors in Laravel logs/cache.
 	if project.Framework == "Laravel" && user != "root" {
-		if res, err := utils.Run(10*time.Second, "docker", "exec", "-u", "root", containerID, "chown", "-R", user+":"+user, "storage", "bootstrap/cache"); err != nil {
+		if res, err := utils.Run(10*time.Second, "docker", "exec", "-u", "root", containerID, "chown", "-R", user+":"+user, "storage/framework", "storage/logs", "bootstrap/cache"); err != nil {
 			slog.Warn("Failed to fix permissions before command execution", "error", err, "stderr", res.Stderr)
 		}
 	}

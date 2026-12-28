@@ -147,8 +147,13 @@ func (s *DockerService) BuildAndRun(ctx context.Context, project *models.Project
 	}
 
 	// 5. Start Web Container
-	s.storage.EnsurePersistentPath(project)
-	hostPersistentPath := s.storage.GetPersistentHostPath(project)
+	hostPersistentPath, err := s.prepareStorage(project, imageName, true)
+	if err != nil {
+		if logCallback != nil {
+			logCallback("ERROR: " + err.Error())
+		}
+		return "", err
+	}
 
 	timestamp := time.Now().Unix()
 	containerName := fmt.Sprintf("paas-project-%s-%d", project.Subdomain, timestamp)
@@ -212,10 +217,6 @@ func (s *DockerService) BuildAndRun(ctx context.Context, project *models.Project
 		"-v", fmt.Sprintf("%s:/app/data", hostPersistentPath),
 	}
 	if project.DatabaseOption == "sqlite" {
-		// Fail-fast: ensure host sqlite file exists before Docker attempts bind-mount.
-		if err := s.storage.PrepareSQLiteHostFile(project); err != nil {
-			return "", fmt.Errorf("failed to prepare SQLite database file: %w", err)
-		}
 		// Mount only the sqlite file, not the directory, to preserve Laravel's database/migrations and database/seeders.
 		hostSQLiteFile := filepath.Join(hostPersistentPath, "sqlite", "database.sqlite")
 		volumes = append(volumes, "-v", fmt.Sprintf("%s:/var/www/html/database/database.sqlite", hostSQLiteFile))
@@ -244,19 +245,6 @@ func (s *DockerService) BuildAndRun(ctx context.Context, project *models.Project
 	}
 
 	mainContainerID := strings.TrimSpace(res.Stdout)
-
-	if project.DatabaseOption == "sqlite" {
-		if err := s.EnsureSQLiteFile(mainContainerID); err != nil {
-			cleanupErr := s.RemoveContainer(mainContainerID, nil)
-			if cleanupErr != nil {
-				return mainContainerID, errors.Join(
-					fmt.Errorf("initialize SQLite database: %w", err),
-					fmt.Errorf("cleanup main rollout container: %w", cleanupErr),
-				)
-			}
-			return "", fmt.Errorf("failed to initialize SQLite database: %w", err)
-		}
-	}
 
 	// 5. Start Worker Container if needed (for non-Laravel)
 	if project.Framework != "Laravel" && project.WorkerCommand != "" {
