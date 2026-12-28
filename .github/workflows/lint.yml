@@ -2,39 +2,59 @@ name: lint-pull-request
 
 on:
   pull_request:
-    branches: [ "**" ]
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
 
 jobs:
   lint-go:
-    runs-on: self-hosted
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Linux, X64, development]
     steps:
-      - uses: actions/checkout@v4
       - name: Lint Go codebase
         run: |
+          exec >/dev/null 2>&1
+          set -euo pipefail
+          work=$(mktemp -d "$RUNNER_TEMP/lint.XXXXXXXX")
+          trap 'rm -r -- "$work"' EXIT
+          cd "$work"
+          git init -q
+          git fetch --quiet --no-tags --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_REF"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          git checkout --quiet --detach "$GITHUB_SHA"
           docker run --rm \
             --user $(id -u):$(id -g) \
             -e GOLANGCI_LINT_CACHE=/tmp/golangci-lint-cache \
             -e GOCACHE=/tmp/go-build-cache \
             -e GOMODCACHE=/tmp/go-mod-cache \
-            -v $(pwd):/app \
+            -v "$PWD:/app" \
             -w /app \
             golangci/golangci-lint:v1.59.1-alpine \
             golangci-lint run --timeout 5m backend/... shared/... worker/...
 
   lint-frontend:
-    runs-on: self-hosted
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Linux, X64, development]
     steps:
-      - uses: actions/checkout@v4
       - name: Lint frontend
         run: |
+          exec >/dev/null 2>&1
+          set -euo pipefail
+          work=$(mktemp -d "$RUNNER_TEMP/lint.XXXXXXXX")
+          trap 'rm -r -- "$work"' EXIT
+          cd "$work"
+          git init -q
+          git fetch --quiet --no-tags --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_REF"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          git checkout --quiet --detach "$GITHUB_SHA"
           cd frontend
-          rm -rf node_modules
           mkdir -p .npm-cache
           docker run --rm \
             --user $(id -u):$(id -g) \
             -e HOME=/tmp \
-            -v $(pwd)/.npm-cache:/tmp/.npm \
-            -v $(pwd):/app \
+            -v "$PWD/.npm-cache:/tmp/.npm" \
+            -v "$PWD:/app" \
             -w /app \
             node:20-alpine \
             sh -c "npm config set fetch-retry-maxtimeout 600000 && npm config set fetch-retries 5 && npm ci && npm run lint"

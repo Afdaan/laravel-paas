@@ -1,0 +1,117 @@
+name: Deploy production
+
+on:
+  push:
+    branches:
+      - main
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main' && !github.event.deleted
+    runs-on: [self-hosted, Linux, X64, production]
+    environment: main
+    timeout-minutes: 45
+    env:
+      PROD_SSH: ${{ secrets.PROD_SSH }}
+      PROD_DIR: ${{ secrets.PROD_DIR }}
+
+    steps:
+      - name: Verify revision and deploy changed production services
+        id: deploy
+        run: |
+          set -euo pipefail
+          # Do not stream SSH banners, git errors, build logs or container output.
+          [[ $PROD_SSH =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $PROD_DIR =~ ^/[A-Za-z0-9_./-]+$ ]]
+          result=0
+          ssh -o BatchMode=yes -o ConnectTimeout=10 "$PROD_SSH" bash -s -- "$PROD_DIR" "$GITHUB_SHA" >/dev/null 2>&1 <<'REMOTE' || result=$?
+          set -euo pipefail
+          cd "$1"
+          git fetch --no-tags origin refs/heads/main
+          test "$(git rev-parse FETCH_HEAD)" = "$2"
+          protected=$(git ls-tree --name-only "$2" -- .env storage)
+          test -z "$protected"
+          dirty=$(git status --porcelain --untracked-files=no)
+          test -z "$dirty"
+          target=$2
+          # Bootstrap from the existing server checkout before switching branches.
+          # Keep a separate revision for each service so partial failures are retryable.
+          current=$(git rev-parse HEAD)
+          for service in backend worker frontend; do
+            git config --local --get "runara.$service" >/dev/null || git config --local "runara.$service" "$current"
+          done
+          git switch --quiet --detach --no-overwrite-ignore "$target"
+          deployed=0
+          for service in backend worker frontend; do
+            base=$(git config --local --get "runara.$service")
+            paths=("$service/")
+            # Both Go Dockerfiles copy both module manifests.
+            if [[ $service != frontend ]]; then
+              paths+=(shared/ go.work go.work.sum .dockerignore backend/go.mod backend/go.sum worker/go.mod worker/go.sum)
+            fi
+            if [[ $base =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$base^{commit}"; then
+              if git diff --quiet "$base" "$target" -- "${paths[@]}"; then
+                continue
+              else
+                [[ $? == 1 ]] || exit 1
+              fi
+            fi
+            git config --local "runara.$service" pending
+            ./scripts/deploy-app.sh "$service" || exit 1
+            git config --local "runara.$service" "$target"
+            deployed=1
+          done
+          if (( deployed == 0 )); then exit 42; fi
+          REMOTE
+          case "$result" in
+            0) echo "Production deployment completed" ;;
+            42) echo "skipped=true" >> "$GITHUB_OUTPUT"; echo "No application changes" ;;
+            *) echo "::error::Production sync or deployment failed"; exit 1 ;;
+          esac
+
+      - name: Notify Telegram
+        if: failure() || (success() && steps.deploy.outputs.skipped != 'true')
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          DEPLOY_STATUS: ${{ job.status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          exec >/dev/null 2>&1
+          set -eo pipefail
+          ssh -o BatchMode=yes -o ConnectTimeout=10 "$PROD_SSH" bash -s -- "$PROD_DIR" "$DEPLOY_STATUS" "$GITHUB_SHA" "$RUN_URL" <<'REMOTE'
+          set -eo pipefail
+          cd "$1"
+          target=PROD
+          status=$2
+          branch=main
+          sha=$3
+          run_url=$4
+          if [[ ! -f .env || -L .env ]]; then
+            exit 1
+          fi
+          # Read only notifier settings. Never evaluate the server environment as shell code.
+          token=$(sed -n 's/^TELEGRAM_BOT_TOKEN=//p' .env | tr -d "\"'[:space:]")
+          chats=$(sed -n 's/^TELEGRAM_CHAT_ID=//p' .env | tr -d "\"'[:space:]")
+          if [[ ! $token =~ ^[0-9]+:[A-Za-z0-9_-]+$ || -z $chats ]]; then
+            exit 1
+          fi
+          printf -v message '[%s] DEPLOY %s\nBranch: %s\nCommit: %.12s\n%s' \
+            "$target" "${status^^}" "$branch" "$sha" "$run_url"
+          IFS=, read -ra recipients <<< "$chats"
+          failed=0
+          for chat in "${recipients[@]}"; do
+            if ! curl -q --silent --fail --connect-timeout 4 --max-time 10 --output /dev/null \
+              --data-urlencode "chat_id=$chat" --data-urlencode "text=$message" \
+              --config - <<< "url = \"https://api.telegram.org/bot$token/sendMessage\""; then
+              failed=1
+            fi
+          done
+          exit "$failed"
+          REMOTE

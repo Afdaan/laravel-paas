@@ -1,0 +1,104 @@
+name: Deploy development
+
+on:
+  push:
+    branches-ignore:
+      - main
+
+permissions:
+  contents: read
+
+# All branches share one checkout and one Docker stack.
+concurrency:
+  group: deploy-development
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref_type == 'branch' && github.ref != 'refs/heads/main' && !github.event.deleted
+    runs-on: [self-hosted, Linux, X64, development]
+    environment: development
+    timeout-minutes: 45
+    steps:
+      - name: Verify revision and deploy changed development services
+        id: deploy
+        shell: bash
+        run: |
+          exec >/dev/null 2>&1
+          set -euo pipefail
+          cd "$HOME/Projects/laravel-paas"
+          test -f .env && test ! -L .env || exit 1
+          grep -qx 'APP_ENV=development' .env
+          dirty=$(git status --porcelain --untracked-files=no)
+          test -z "$dirty"
+          git fetch --quiet --no-tags origin "$GITHUB_REF"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          protected=$(git ls-tree --name-only "$GITHUB_SHA" -- .env storage)
+          test -z "$protected"
+          target=$GITHUB_SHA
+          # Bootstrap from the existing server checkout before switching branches.
+          # Keep a separate revision for each service so partial failures are retryable.
+          current=$(git rev-parse HEAD)
+          for service in backend worker frontend; do
+            git config --local --get "runara.$service" >/dev/null || git config --local "runara.$service" "$current"
+          done
+          git switch --quiet --detach --no-overwrite-ignore "$target"
+          deployed=0
+          for service in backend worker frontend; do
+            base=$(git config --local --get "runara.$service")
+            paths=("$service/")
+            # Both Go Dockerfiles copy both module manifests.
+            if [[ $service != frontend ]]; then
+              paths+=(shared/ go.work go.work.sum .dockerignore backend/go.mod backend/go.sum worker/go.mod worker/go.sum)
+            fi
+            if [[ $base =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$base^{commit}"; then
+              if git diff --quiet "$base" "$target" -- "${paths[@]}"; then
+                continue
+              else
+                [[ $? == 1 ]] || exit 1
+              fi
+            fi
+            git config --local "runara.$service" pending
+            ./scripts/deploy-app.sh "$service" || exit 1
+            git config --local "runara.$service" "$target"
+            deployed=1
+          done
+          if (( deployed == 0 )); then echo "skipped=true" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Notify Telegram
+        if: failure() || (success() && steps.deploy.outputs.skipped != 'true')
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          DEPLOY_STATUS: ${{ job.status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          exec >/dev/null 2>&1
+          set -eo pipefail
+          cd "$HOME/Projects/laravel-paas"
+          target=DEV
+          status=$DEPLOY_STATUS
+          branch=$GITHUB_REF_NAME
+          sha=$GITHUB_SHA
+          run_url=$RUN_URL
+          if [[ ! -f .env || -L .env ]]; then
+            exit 1
+          fi
+          # Read only notifier settings. Never evaluate the server environment as shell code.
+          token=$(sed -n 's/^TELEGRAM_BOT_TOKEN=//p' .env | tr -d "\"'[:space:]")
+          chats=$(sed -n 's/^TELEGRAM_CHAT_ID=//p' .env | tr -d "\"'[:space:]")
+          if [[ ! $token =~ ^[0-9]+:[A-Za-z0-9_-]+$ || -z $chats ]]; then
+            exit 1
+          fi
+          printf -v message '[%s] DEPLOY %s\nBranch: %s\nCommit: %.12s\n%s' \
+            "$target" "${status^^}" "$branch" "$sha" "$run_url"
+          IFS=, read -ra recipients <<< "$chats"
+          failed=0
+          for chat in "${recipients[@]}"; do
+            if ! curl -q --silent --fail --connect-timeout 4 --max-time 10 --output /dev/null \
+              --data-urlencode "chat_id=$chat" --data-urlencode "text=$message" \
+              --config - <<< "url = \"https://api.telegram.org/bot$token/sendMessage\""; then
+              failed=1
+            fi
+          done
+          exit "$failed"
