@@ -65,6 +65,8 @@ export default function Billing() {
   const [statuses, setStatuses] = useState<BillingRequestState<BillingStatus[]>>({ status: 'idle' })
   const [renewLoading, setRenewLoading] = useState<Record<string, boolean>>({})
   const [paymentLoading, setPaymentLoading] = useState<Record<string, boolean>>({})
+  const [reconcilingTopupIDs, setReconcilingTopupIDs] = useState<Record<number, boolean>>({})
+  const reconcilingTopupIDsRef = useRef<Set<number>>(new Set())
   const [pendingRenewChange, setPendingRenewChange] = useState<PendingRenewChange | null>(null)
   const [pendingDuePayment, setPendingDuePayment] = useState<PendingDuePayment | null>(null)
   const [topupPackageID, setTopupPackageID] = useState<number | null>(null)
@@ -72,8 +74,8 @@ export default function Billing() {
   const [customAmount, setCustomAmount] = useState('')
   const [staleWarning, setStaleWarning] = useState(false)
   const [showProfilePrompt, setShowProfilePrompt] = useState(false)
-  const topupKeys = useRef<Map<number, string>>(new Map())
-  const customTopupKey = useRef<string | null>(null)
+  const topupKeys = useRef<Map<string, string>>(new Map())
+  const customTopupKey = useRef<{ amount: number; sandbox: boolean; key: string } | null>(null)
   const loadInFlight = useRef(false)
   const hasLoadedProfileRef = useRef(false)
 
@@ -191,16 +193,27 @@ export default function Billing() {
     didLoadInitial.current = true
 
     const params = new URLSearchParams(window.location.search)
-    if (params.get('payment_return') !== 'pakasir') {
+    const paymentReturn = params.get('payment_return')
+    if (paymentReturn !== 'duitku' && paymentReturn !== 'midtrans') {
       void load()
       return
     }
 
     const rawTopupRef = params.get('topup_ref') ?? ''
     const rawTopupID = params.get('topup_id') ?? ''
+    // Always strip gateway return params (Duitku/Midtrans) and never trust URL status —
+    // reconcile once with backend instead.
     params.delete('payment_return')
     params.delete('topup_ref')
     params.delete('topup_id')
+    params.delete('merchantOrderId')
+    params.delete('resultCode')
+    params.delete('reference')
+    params.delete('statusCode')
+    params.delete('status')
+    params.delete('order_id')
+    params.delete('status_code')
+    params.delete('transaction_status')
     const remainingQuery = params.toString()
     window.history.replaceState(
       window.history.state,
@@ -221,7 +234,13 @@ export default function Billing() {
           ? await billingAPI.reconcileTopupByRef(topupRef)
           : await billingAPI.reconcileTopup(topupID)
         if (response.data.status === 'paid') {
-          toast.success(t('billing.paymentSuccess'))
+          toast.success(
+            response.data.sandbox
+              ? t('billing.sandboxPaymentSuccess')
+              : t('billing.paymentSuccess'),
+          )
+        } else if (response.data.status === 'failed' || response.data.status === 'expired') {
+          toast.error(t('billing.paymentFailed'))
         } else {
           toast.info(t('billing.paymentPending'))
         }
@@ -274,31 +293,133 @@ export default function Billing() {
       })
   }, [statuses, overview])
 
-  const startTopup = async (packageID: number) => {
+  const isDisplayedSandboxMode =
+    overview.status === 'success' && Boolean(overview.data.wallet.sandbox)
+  const isTopupEnabled =
+    overview.status !== 'success' || overview.data.wallet.topup_enabled !== false
+
+  const classifyTopupCreateError = (error: unknown) => {
+    const axiosErr = axios.isAxiosError(error)
+      ? error
+      : (error as { response?: { status?: number; data?: { code?: string } }; code?: string } | null)
+    const status = axiosErr?.response?.status
+    const code = (axiosErr?.response?.data as { code?: string } | undefined)?.code
+    const errCode = axiosErr?.code
+
+    if (status === 409 && code === 'TOPUP_MODE_CHANGED') {
+      return 'mode_changed' as const
+    }
+    if (
+      (status === 409 && code === 'TOPUP_RECOVERY_REQUIRED') ||
+      (status !== undefined && status >= 500) ||
+      !axiosErr?.response ||
+      errCode === 'ECONNABORTED' ||
+      errCode === 'ETIMEDOUT'
+    ) {
+      return 'ambiguous_recovery' as const
+    }
+    if (status === 422 || code === 'TOPUP_REJECTED') {
+      return 'rejected' as const
+    }
+    return 'terminal' as const
+  }
+
+  const handleTopupCreateResponse = (
+    data: TopupResponse,
+    releaseKey: () => void,
+    clearCustomAmountOnRedirect = false,
+  ) => {
+    if (!data.sandbox && data.payment_token && data.payment_token.startsWith('000201')) {
+      releaseKey()
+      setPendingTopup(null)
+      setActivePaymentModal(data)
+      return
+    }
+    if (data.payment_url) {
+      releaseKey()
+      if (clearCustomAmountOnRedirect) setCustomAmount('')
+      setPendingTopup(null)
+      window.location.assign(data.payment_url)
+      return
+    }
+    // Pending sandbox checkout without hosted URL: keep idempotency key, inform user, reload history.
+    if (data.sandbox && data.status === 'pending') {
+      setPendingTopup(null)
+      toast.info(t('billing.topupPendingRecovery'))
+      void load()
+      return
+    }
+    if (data.status && data.status !== 'pending') {
+      releaseKey()
+      setPendingTopup(null)
+      if (data.status === 'paid') {
+        toast.success(data.sandbox ? t('billing.sandboxPaymentSuccess') : t('billing.paymentSuccess'))
+      } else if (data.status === 'failed' || data.status === 'expired') {
+        toast.error(t('billing.paymentFailed'))
+      } else {
+        toast.info(t('billing.paymentEnded'))
+      }
+      void load()
+      return
+    }
+    releaseKey()
+    throw new Error(t('billing.paymentSessionUnavailable'))
+  }
+
+  const handleTopupCreateFailure = async (error: unknown, releaseKey: () => void) => {
+    const kind = classifyTopupCreateError(error)
+    if (kind === 'mode_changed') {
+      releaseKey()
+      setPendingTopup(null)
+      toast.info(t('billing.topupModeChanged'))
+      await load()
+      return
+    }
+    if (kind === 'ambiguous_recovery') {
+      // Retain idempotency key so retries target the same logical order instead of creating duplicates.
+      toast.info(t('billing.topupPendingRecovery'))
+      void load()
+      return
+    }
+    releaseKey()
+    if (kind === 'rejected') {
+      toast.error(t('billing.topupRejected'))
+      return
+    }
+    toast.error(t('billing.topupStartFailed'))
+  }
+
+  // Close open confirmation if background overview reload changes sandbox/live mode or disables top-up,
+  // so the user cannot accidentally proceed in a different mode without re-confirming.
+  useEffect(() => {
+    if (!pendingTopup || overview.status !== 'success') return
+    if (!isTopupEnabled || pendingTopup.expectedSandbox !== isDisplayedSandboxMode) {
+      setPendingTopup(null)
+      toast.info(t(isTopupEnabled ? 'billing.topupModeChanged' : 'billing.topupUnavailableNotice'))
+    }
+  }, [pendingTopup, overview.status, isDisplayedSandboxMode, isTopupEnabled, t])
+
+  const startTopup = async (packageID: number, confirmedExpectedSandbox?: boolean) => {
+    if (!isTopupEnabled) return
     if (!checkProfileAndPrompt()) return
+    const expectedSandbox = confirmedExpectedSandbox ?? isDisplayedSandboxMode
+    if (expectedSandbox !== isDisplayedSandboxMode) {
+      setPendingTopup(null)
+      toast.info(t('billing.topupModeChanged'))
+      return
+    }
+    const keySlot = `${packageID}:${expectedSandbox ? 'sandbox' : 'live'}`
+    const releaseKey = () => {
+      topupKeys.current.delete(keySlot)
+    }
     setTopupPackageID(packageID)
     try {
-      const idempotencyKey = topupKeys.current.get(packageID) ?? createTopupIdempotencyKey()
-      topupKeys.current.set(packageID, idempotencyKey)
-      const response = await billingAPI.createTopup(packageID, idempotencyKey)
-      if (response.data.payment_token && response.data.payment_token.startsWith('000201')) {
-        topupKeys.current.delete(packageID)
-        setPendingTopup(null)
-        setActivePaymentModal(response.data)
-        return
-      }
-      if (!response.data.payment_url) {
-        topupKeys.current.delete(packageID)
-        throw new Error(t('billing.paymentSessionUnavailable'))
-      }
-      topupKeys.current.delete(packageID)
-      setPendingTopup(null)
-      window.location.assign(response.data.payment_url)
+      const idempotencyKey = topupKeys.current.get(keySlot) ?? createTopupIdempotencyKey()
+      topupKeys.current.set(keySlot, idempotencyKey)
+      const response = await billingAPI.createTopup(packageID, idempotencyKey, undefined, expectedSandbox)
+      handleTopupCreateResponse(response.data, releaseKey, false)
     } catch (error) {
-      if (axios.isAxiosError(error) && error.response) {
-        topupKeys.current.delete(packageID)
-      }
-      toast.error(t('billing.topupStartFailed'))
+      await handleTopupCreateFailure(error, releaseKey)
     } finally {
       setTopupPackageID(null)
     }
@@ -323,54 +444,63 @@ export default function Billing() {
     customAmountNum % 1000 === 0
 
   const handleCustomAmountChange = useCallback((e: ChangeEvent<HTMLInputElement>) => {
-    customTopupKey.current = null
     const raw = e.target.value.replace(/\D/g, '')
     if (!raw) {
+      customTopupKey.current = null
       setCustomAmount('')
       return
     }
     const val = parseInt(raw, 10)
     if (isNaN(val)) {
+      customTopupKey.current = null
       setCustomAmount('')
       return
+    }
+    if (customTopupKey.current && customTopupKey.current.amount !== val) {
+      customTopupKey.current = null
     }
     setCustomAmount(val.toLocaleString(language === 'id' ? 'id-ID' : 'en-US'))
   }, [language])
 
-  const startCustomTopup = async (amountToUse?: number) => {
+  const startCustomTopup = async (amountToUse?: number, confirmedExpectedSandbox?: boolean) => {
+    if (!isTopupEnabled) return
     if (!checkProfileAndPrompt()) return
     const amount = amountToUse ?? customAmountNum
     if (amount <= 0) return
+    const expectedSandbox = confirmedExpectedSandbox ?? isDisplayedSandboxMode
+    if (expectedSandbox !== isDisplayedSandboxMode) {
+      setPendingTopup(null)
+      toast.info(t('billing.topupModeChanged'))
+      return
+    }
+    const releaseKey = () => {
+      if (
+        customTopupKey.current &&
+        customTopupKey.current.amount === amount &&
+        customTopupKey.current.sandbox === expectedSandbox
+      ) {
+        customTopupKey.current = null
+      }
+    }
     setTopupPackageID(-1)
     try {
-      const idempotencyKey = customTopupKey.current ?? createTopupIdempotencyKey()
-      customTopupKey.current = idempotencyKey
-      const response = await billingAPI.createTopup(0, idempotencyKey, amount)
-      if (response.data.payment_token && response.data.payment_token.startsWith('000201')) {
-        customTopupKey.current = null
-        setPendingTopup(null)
-        setActivePaymentModal(response.data)
-        return
-      }
-      if (!response.data.payment_url) {
-        customTopupKey.current = null
-        throw new Error(t('billing.paymentSessionUnavailable'))
-      }
-      customTopupKey.current = null
-      setCustomAmount('')
-      setPendingTopup(null)
-      window.location.assign(response.data.payment_url)
+      const existing = customTopupKey.current
+      const idempotencyKey =
+        existing && existing.amount === amount && existing.sandbox === expectedSandbox
+          ? existing.key
+          : createTopupIdempotencyKey()
+      customTopupKey.current = { amount, sandbox: expectedSandbox, key: idempotencyKey }
+      const response = await billingAPI.createTopup(0, idempotencyKey, amount, expectedSandbox)
+      handleTopupCreateResponse(response.data, releaseKey, true)
     } catch (error) {
-      if (axios.isAxiosError(error) && error.response) {
-        customTopupKey.current = null
-      }
-      toast.error(t('billing.topupStartFailed'))
+      await handleTopupCreateFailure(error, releaseKey)
     } finally {
       setTopupPackageID(null)
     }
   }
 
   const handleInitiatePackageTopup = useCallback((pkg: TopupPackage) => {
+    if (!isTopupEnabled) return
     if (!checkProfileAndPrompt()) return
     setPendingTopup({
       type: 'package',
@@ -378,10 +508,12 @@ export default function Billing() {
       credits: pkg.credits,
       amountMinor: pkg.amount_minor,
       currency: pkg.currency,
+      expectedSandbox: isDisplayedSandboxMode,
     })
-  }, [checkProfileAndPrompt])
+  }, [checkProfileAndPrompt, isDisplayedSandboxMode, isTopupEnabled])
 
   const handleInitiateCustomTopup = useCallback(() => {
+    if (!isTopupEnabled) return
     if (!checkProfileAndPrompt()) return
     if (!customValid || customAmountNum <= 0) return
     setPendingTopup({
@@ -390,15 +522,16 @@ export default function Billing() {
       credits: customCredits,
       amountMinor: customAmountNum,
       currency: 'IDR',
+      expectedSandbox: isDisplayedSandboxMode,
     })
-  }, [checkProfileAndPrompt, customAmountNum, customCredits, customValid])
+  }, [checkProfileAndPrompt, customAmountNum, customCredits, customValid, isDisplayedSandboxMode, isTopupEnabled])
 
   const handleConfirmTopup = async () => {
     if (!pendingTopup) return
     if (pendingTopup.type === 'package' && pendingTopup.package) {
-      await startTopup(pendingTopup.package.id)
+      await startTopup(pendingTopup.package.id, pendingTopup.expectedSandbox)
     } else if (pendingTopup.type === 'custom' && pendingTopup.customAmount) {
-      await startCustomTopup(pendingTopup.customAmount)
+      await startCustomTopup(pendingTopup.customAmount, pendingTopup.expectedSandbox)
     }
   }
 
@@ -412,12 +545,36 @@ export default function Billing() {
   }, [pendingTopup, baseRatePerCredit, formatMoney])
 
   const reconcileTopup = useCallback(async (topupID: number) => {
+    if (reconcilingTopupIDsRef.current.has(topupID)) return
+    reconcilingTopupIDsRef.current.add(topupID)
+    setReconcilingTopupIDs((current) => ({ ...current, [topupID]: true }))
     try {
-      await billingAPI.reconcileTopup(topupID)
+      const response = await billingAPI.reconcileTopup(topupID)
       await load()
-      toast.success(t('billing.statusRefreshed'))
+      const status = response?.data?.status
+      if (status === 'paid') {
+        toast.success(
+          response.data.sandbox
+            ? t('billing.sandboxPaymentSuccess')
+            : t('billing.paymentSuccess'),
+        )
+      } else if (status === 'failed' || status === 'expired') {
+        toast.error(t('billing.paymentFailed'))
+      } else if (status === 'pending') {
+        toast.info(t('billing.paymentPending'))
+      } else {
+        toast.success(t('billing.statusRefreshed'))
+      }
     } catch {
       toast.error(t('billing.statusRefreshFailed'))
+    } finally {
+      reconcilingTopupIDsRef.current.delete(topupID)
+      setReconcilingTopupIDs((current) => {
+        if (!current[topupID]) return current
+        const next = { ...current }
+        delete next[topupID]
+        return next
+      })
     }
   }, [load, t])
 
@@ -475,16 +632,26 @@ export default function Billing() {
   }, [load, pendingDuePayment, t])
 
   const handlePayPendingTopup = useCallback((topup: BillingOverview['topups'][number]) => {
+    // Sandbox pending payments always use hosted checkout (never QR modal / auto-polling).
+    if (topup.sandbox) {
+      if (!topup.payment_url) {
+        toast.error(t('billing.paymentSessionUnavailable'))
+        return
+      }
+      window.location.assign(topup.payment_url)
+      return
+    }
     setActivePaymentModal({
       id: topup.id,
       credits: topup.credits,
       amount_minor: topup.amount_minor,
       currency: topup.currency,
       status: topup.status,
+      sandbox: topup.sandbox,
       payment_token: topup.payment_token,
       payment_url: topup.payment_url,
     })
-  }, [])
+  }, [t])
 
   const balanceData = overview.status === 'success' ? overview.data.wallet.balance_credits : null
   const upcomingCredits = overview.status === 'success' ? overview.data.upcoming_required_credits : null
@@ -570,7 +737,11 @@ export default function Billing() {
       }
 
       if (status === 'paid') {
-        toast.success(t('billing.paymentSuccess'))
+        toast.success(
+          response.data.sandbox || currentModal.sandbox
+            ? t('billing.sandboxPaymentSuccess')
+            : t('billing.paymentSuccess'),
+        )
         setActivePaymentModal(null)
       } else if (status === 'failed' || status === 'expired') {
         toast.error(t('billing.paymentFailed'))
@@ -594,10 +765,10 @@ export default function Billing() {
     }
   }
 
-  // 5-second polling scoped to the currently active payment modal.
-  // Re-creates timer when activePaymentModal changes and cleans up when closed/unmounted.
+  // 5-second polling scoped to the currently active non-sandbox payment modal.
+  // Disabled entirely for sandbox topups (use return reconciliation or manual recheck instead).
   useEffect(() => {
-    if (!activePaymentModal) return
+    if (!activePaymentModal || activePaymentModal.sandbox) return
     const currentId = activePaymentModal.id
     const interval = setInterval(() => {
       if (activePaymentModalIdRef.current === currentId) {
@@ -606,7 +777,7 @@ export default function Billing() {
     }, 5_000)
     return () => clearInterval(interval)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activePaymentModal?.id])
+  }, [activePaymentModal?.id, activePaymentModal?.sandbox])
 
   return (
     <div className="mx-auto max-w-6xl space-y-8 pb-12">
@@ -663,6 +834,7 @@ export default function Billing() {
         handleCopyInvoiceNumber={handleCopyInvoiceNumber}
         setSelectedInvoice={setSelectedInvoice}
         reconcileTopup={reconcileTopup}
+        reconcilingTopupIDs={reconcilingTopupIDs}
         onPayPendingTopup={handlePayPendingTopup}
       />
       <BillingProfileSection

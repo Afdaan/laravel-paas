@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDownRight, ArrowUpRight, Calendar, Check, Copy, CreditCard, ReceiptText, RefreshCw, Search, WalletCards } from 'lucide-react'
 
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -25,6 +26,7 @@ type BillingHistorySectionProps = {
   handleCopyInvoiceNumber: (invoiceNumber: string, id: number) => void
   setSelectedInvoice: (invoice: Invoice) => void
   reconcileTopup: (topupID: number) => Promise<void>
+  reconcilingTopupIDs?: Record<number, boolean>
   onPayPendingTopup?: (topup: TopupItem) => void
 }
 
@@ -34,6 +36,7 @@ export const BillingHistorySection = memo(function BillingHistorySection({
   handleCopyInvoiceNumber,
   setSelectedInvoice,
   reconcileTopup,
+  reconcilingTopupIDs,
   onPayPendingTopup,
 }: BillingHistorySectionProps) {
   const { t, formatCredits, formatDate, formatMoney, formatStatus, translateLedgerType } = useBillingFormatters()
@@ -680,12 +683,28 @@ export const BillingHistorySection = memo(function BillingHistorySection({
                     {overview.status === 'success' && displayedTopups.map((topup) => (
                       <TableRow key={topup.id} className="h-11 border-b border-border/30 transition-colors last:border-0 hover:bg-muted/30">
                         <TableCell className="pl-4 font-mono text-[11px] font-medium tracking-[-0.01em] text-foreground/90">
-                          #topup-{topup.id}
+                          <span className="inline-flex items-center gap-1.5">
+                            <span>#topup-{topup.id}</span>
+                            {topup.sandbox && (
+                              <Badge
+                                variant="outline"
+                                className="border-amber-500/30 bg-amber-500/10 px-1.5 py-0 font-sans text-[10px] font-medium text-amber-600 dark:text-amber-400"
+                              >
+                                {t('billing.sandboxBadge')}
+                              </Badge>
+                            )}
+                          </span>
                         </TableCell>
                         <TableCell className="text-xs">
-                          <span className="inline-flex items-center rounded-full border border-emerald-500/20 bg-emerald-500/10 px-2.5 py-0.5 text-[10px] font-medium tabular-nums text-emerald-600 dark:text-emerald-400">
-                            +{formatCredits(topup.credits)} {t('billing.credits')}
-                          </span>
+                          {topup.sandbox ? (
+                            <span className="inline-flex items-center rounded-full border border-amber-500/25 bg-amber-500/10 px-2.5 py-0.5 text-[10px] font-medium tabular-nums text-amber-600 dark:text-amber-400">
+                              +{formatCredits(topup.credits)} {t('billing.sandboxCreditsLabel')}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center rounded-full border border-emerald-500/20 bg-emerald-500/10 px-2.5 py-0.5 text-[10px] font-medium tabular-nums text-emerald-600 dark:text-emerald-400">
+                              +{formatCredits(topup.credits)} {t('billing.credits')}
+                            </span>
+                          )}
                         </TableCell>
                         <TableCell className="text-xs font-semibold tabular-nums text-foreground">
                           {formatMoney(topup.amount_minor, topup.currency)}
@@ -698,7 +717,7 @@ export const BillingHistorySection = memo(function BillingHistorySection({
                             <span>{topup.paid_at ? t('billing.paidOn', { date: formatDate(topup.paid_at) }) : formatDate(topup.created_at)}</span>
                             {topup.status === 'pending' && (
                               <div className="flex items-center gap-1.5">
-                                {onPayPendingTopup && (topup.payment_token || topup.payment_url) && (
+                                {onPayPendingTopup && (topup.sandbox ? Boolean(topup.payment_url) : Boolean(topup.payment_token || topup.payment_url)) && (
                                   <Button
                                     size="sm"
                                     onClick={() => onPayPendingTopup(topup)}
@@ -712,10 +731,14 @@ export const BillingHistorySection = memo(function BillingHistorySection({
                                   size="icon-sm"
                                   variant="ghost"
                                   onClick={() => void reconcileTopup(topup.id)}
+                                  disabled={Boolean(reconcilingTopupIDs?.[topup.id])}
                                   className="text-muted-foreground hover:text-foreground"
                                   title={t('billing.checkStatus')}
                                 >
-                                  <RefreshCw className="size-3.5" aria-hidden="true" />
+                                  <RefreshCw
+                                    className={`size-3.5 ${reconcilingTopupIDs?.[topup.id] ? 'animate-spin' : ''}`}
+                                    aria-hidden="true"
+                                  />
                                   <span className="sr-only">{t('billing.checkStatus')}</span>
                                 </Button>
                               </div>

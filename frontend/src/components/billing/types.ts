@@ -31,6 +31,7 @@ export type PendingTopup = {
   credits: number
   amountMinor: number
   currency: string
+  expectedSandbox: boolean
 }
 
 export type BillingProfileValidation = {

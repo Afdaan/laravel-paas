@@ -165,6 +165,12 @@ export function TopupConfirmationDialog({
   handleConfirmTopup: () => Promise<void>
 }) {
   const { t, formatCredits, formatMoney } = useBillingFormatters()
+  const currentBalance = overview.status === 'success' ? overview.data.wallet.balance_credits : 0
+  const isSandboxCheckout =
+    pendingTopup?.expectedSandbox ??
+    ((overview.status === 'success' && Boolean(overview.data.wallet.sandbox)) ||
+      pendingTopup?.package?.provider === 'duitku_sandbox' ||
+      pendingTopup?.package?.provider === 'midtrans_sandbox')
 
   return (
       <Dialog open={pendingTopup !== null} onOpenChange={(open) => !open && setPendingTopup(null)}>
@@ -172,11 +178,21 @@ export function TopupConfirmationDialog({
           {pendingTopup && (
             <div>
               <div className="px-6 pt-6 pb-5">
-                <DialogTitle className="text-base font-semibold tracking-tight">
-                  {t('billing.confirmTopupTitle')}
-                </DialogTitle>
+                <div className="flex items-center gap-2">
+                  <DialogTitle className="text-base font-semibold tracking-tight">
+                    {t('billing.confirmTopupTitle')}
+                  </DialogTitle>
+                  {isSandboxCheckout && (
+                    <Badge
+                      variant="outline"
+                      className="border-amber-500/30 bg-amber-500/10 px-1.5 py-0 text-[10px] font-medium text-amber-600 dark:text-amber-400"
+                    >
+                      {t('billing.sandboxBadge')}
+                    </Badge>
+                  )}
+                </div>
                 <DialogDescription className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                  {t('billing.confirmTopupDescription')}
+                  {isSandboxCheckout ? t('billing.sandboxConfirmDescription') : t('billing.confirmTopupDescription')}
                 </DialogDescription>
               </div>
 
@@ -185,13 +201,15 @@ export function TopupConfirmationDialog({
                 <div className="flex items-start justify-between px-6 py-5">
                   <div>
                     <span className="text-xs font-medium text-muted-foreground">
-                      {t('billing.creditsToAdd')}
+                      {isSandboxCheckout ? t('billing.sandboxCreditsToAdd') : t('billing.creditsToAdd')}
                     </span>
                     <div className="mt-1.5 flex items-baseline gap-1.5">
                       <span className="text-3xl font-semibold tracking-tight tabular-nums">
                         +{formatCredits(pendingTopup.credits)}
                       </span>
-                      <span className="text-sm text-muted-foreground">{t('billing.credits')}</span>
+                      <span className="text-sm text-muted-foreground">
+                        {isSandboxCheckout ? t('billing.sandboxCreditsLabel') : t('billing.credits')}
+                      </span>
                     </div>
                   </div>
                   <Badge variant="secondary" className="mt-0.5 shrink-0 text-[10px] font-medium px-2 py-0.5">
@@ -213,14 +231,16 @@ export function TopupConfirmationDialog({
                     </dd>
                   </div>
                   <div className="flex items-center justify-between py-3">
-                    <dt className="text-muted-foreground">{t('billing.balanceProgression')}</dt>
+                    <dt className="text-muted-foreground">
+                      {t('billing.balanceProgression')}
+                    </dt>
                     <dd className="flex items-center gap-1.5 tabular-nums">
                       <span className="text-muted-foreground">
-                        {formatCredits(overview.status === 'success' ? overview.data.wallet.balance_credits : 0)}
+                        {formatCredits(currentBalance)}
                       </span>
                       <ArrowRight className="size-3 shrink-0 text-muted-foreground/60" aria-hidden="true" />
                       <span className="font-semibold">
-                        {formatCredits((overview.status === 'success' ? overview.data.wallet.balance_credits : 0) + pendingTopup.credits)} {t('billing.credits')}
+                        {formatCredits(currentBalance + pendingTopup.credits)} {t('billing.credits')}
                       </span>
                     </dd>
                   </div>
@@ -230,7 +250,9 @@ export function TopupConfirmationDialog({
               <div className="flex items-start gap-2 px-6 py-4 text-[11px] leading-relaxed text-muted-foreground">
                 <ShieldCheck className="mt-px size-3.5 shrink-0" aria-hidden="true" />
                 <p>
-                  {t('billing.paymentSecurityNote')} {t('billing.checkoutNotice')}
+                  {isSandboxCheckout
+                    ? t('billing.sandboxCheckoutNotice')
+                    : `${t('billing.paymentSecurityNote')} ${t('billing.checkoutNotice')}`}
                 </p>
               </div>
 
@@ -274,19 +296,31 @@ export function PaymentDialog({
 }) {
   const { t, formatMoney } = useBillingFormatters()
   const activePaymentURL = activePaymentModal?.payment_url
-  // Sandbox tokens prefix the EMV payload with junk ("THIS.IS.JUST.AN.EXAMPLE...000201..."),
-  // so match the EMV header anywhere instead of requiring it at position 0.
-  const qrisPayload = activePaymentModal?.payment_token?.match(/000201.*/s)?.[0]
+  // Sandbox topups use hosted checkout and must never render QR codes.
+  // For non-sandbox QRIS tokens, match the EMV header anywhere in case of prefixed test payloads.
+  const qrisPayload = activePaymentModal?.sandbox
+    ? undefined
+    : activePaymentModal?.payment_token?.match(/000201.*/s)?.[0]
 
   return (
       <Dialog open={!!activePaymentModal} onOpenChange={(open) => !open && setActivePaymentModal(null)}>
         <DialogContent className="gap-0 overflow-hidden border-border/70 p-0 sm:max-w-[420px]">
           <DialogHeader className="px-6 pb-4 pt-6">
-            <DialogTitle className="text-center text-base font-semibold tracking-tight">
-              {t('billing.paymentDialogTitle')}
+            <DialogTitle className="flex items-center justify-center gap-2 text-center text-base font-semibold tracking-tight">
+              <span>{t('billing.paymentDialogTitle')}</span>
+              {activePaymentModal?.sandbox && (
+                <Badge
+                  variant="outline"
+                  className="border-amber-500/30 bg-amber-500/10 px-1.5 py-0 text-[10px] font-medium text-amber-600 dark:text-amber-400"
+                >
+                  {t('billing.sandboxBadge')}
+                </Badge>
+              )}
             </DialogTitle>
             <DialogDescription className="mx-auto max-w-xs text-center text-xs leading-relaxed text-muted-foreground">
-              {t('billing.paymentDialogDescription')}
+              {activePaymentModal?.sandbox
+                ? t('billing.sandboxCheckoutNotice')
+                : t('billing.paymentDialogDescription')}
             </DialogDescription>
           </DialogHeader>
 
@@ -320,10 +354,12 @@ export function PaymentDialog({
                 </p>
               </div>
 
-              <p className="text-xs text-muted-foreground" role="status" aria-live="polite">
-                {t('billing.autoCheckingStatus')}
-                <span className="waiting-ellipsis" aria-hidden="true">...</span>
-              </p>
+              {!activePaymentModal.sandbox && (
+                <p className="text-xs text-muted-foreground" role="status" aria-live="polite">
+                  {t('billing.autoCheckingStatus')}
+                  <span className="waiting-ellipsis" aria-hidden="true">...</span>
+                </p>
+              )}
             </div>
           )}
 

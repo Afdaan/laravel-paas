@@ -78,13 +78,9 @@ func TestCatalogServicePostgresSerializesIdentityWrites(t *testing.T) {
 func TestCatalogServicePostgresConcurrentInitialPaymentProviderSwitch(t *testing.T) {
 	db := walletPostgresTestDB(t)
 	cfg := &config.Config{
-		BillingEnabled:      true,
-		BillingTopupEnabled: true,
-		PakasirEnabled:      true,
-		PakasirProjectSlug:  "slug-1",
-		PakasirAPIKey:       "key-1",
-		MidtransServerKey:   "midtrans-server-key",
-		MidtransMerchantID:  "midtrans-merchant-id",
+		BillingEnabled: true,
+		AppEnv:         "production", MidtransServerKey: "midtrans-server-key",
+		MidtransMerchantID: "midtrans-merchant-id",
 	}
 	service := NewCatalogService(db, cfg)
 	ctx := context.Background()

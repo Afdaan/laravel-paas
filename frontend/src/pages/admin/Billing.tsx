@@ -68,7 +68,7 @@ type Page<T> = { data: T[]; page: number; limit: number; total: number }
 type Wallet = BillingUserIdentity & { balance_credits: number; updated_at: string }
 type InvoiceItem = { id: number; resource_type: string; resource_name: string; spec_name: string; description: string; credits: number }
 type Invoice = BillingUserIdentity & { id: number; total_credits: number; status: string; period_start: string; period_end: string; due_at?: string; paid_at?: string; created_at?: string; items?: InvoiceItem[] }
-type Topup = BillingUserIdentity & { id: number; credits: number; amount_minor: number; currency: string; status: string; created_at: string; paid_at?: string }
+type Topup = BillingUserIdentity & { id: number; credits: number; amount_minor: number; currency: string; status: string; sandbox?: boolean; created_at: string; paid_at?: string }
 type TopupPackage = { id: number; credits: number; amount_minor: number; currency: string; sort_order: number }
 type SpecForm = {
   type: 'project' | 'database'
@@ -166,6 +166,7 @@ export default function AdminBilling() {
   const [invoiceStatusFilter, setInvoiceStatusFilter] = useState<string>('all')
   const [topupSearch, setTopupSearch] = useState('')
   const [topupStatusFilter, setTopupStatusFilter] = useState<string>('all')
+  const [topupModeFilter, setTopupModeFilter] = useState<'all' | 'production' | 'sandbox'>('all')
   const debouncedWalletSearch = useDebouncedValue(walletSearch.trim())
   const debouncedInvoiceSearch = useDebouncedValue(invoiceSearch.trim())
   const debouncedTopupSearch = useDebouncedValue(topupSearch.trim())
@@ -257,7 +258,13 @@ export default function AdminBilling() {
         billingAPI.adminCatalog(),
         billingAPI.adminWallets({ page: walletPage, limit: walletLimit, search: debouncedWalletSearch || undefined }),
         billingAPI.adminInvoices({ page: invoicePage, limit: invoiceLimit, search: debouncedInvoiceSearch || undefined, status: invoiceStatusFilter === 'all' ? undefined : invoiceStatusFilter }),
-        billingAPI.adminTopups({ page: topupPage, limit: topupLimit, search: debouncedTopupSearch || undefined, status: topupStatusFilter === 'all' ? undefined : topupStatusFilter }),
+        billingAPI.adminTopups({
+          page: topupPage,
+          limit: topupLimit,
+          search: debouncedTopupSearch || undefined,
+          status: topupStatusFilter === 'all' ? undefined : topupStatusFilter,
+          mode: topupModeFilter === 'all' ? undefined : topupModeFilter,
+        }),
         billingAPI.adminSuspensions({ page: suspensionPage, limit: suspensionLimit }),
       ])
       if (requestID !== loadRequestRef.current) return
@@ -271,7 +278,7 @@ export default function AdminBilling() {
     } finally {
       if (requestID === loadRequestRef.current) setLoading(false)
     }
-  }, [debouncedInvoiceSearch, debouncedTopupSearch, debouncedWalletSearch, invoicePage, invoiceStatusFilter, t, topupPage, topupStatusFilter, walletPage, walletLimit, invoiceLimit, topupLimit, suspensionPage, suspensionLimit, isSuperAdmin])
+  }, [debouncedInvoiceSearch, debouncedTopupSearch, debouncedWalletSearch, invoicePage, invoiceStatusFilter, t, topupModeFilter, topupPage, topupStatusFilter, walletPage, walletLimit, invoiceLimit, topupLimit, suspensionPage, suspensionLimit, isSuperAdmin])
 
   // .sort() mutates in place — sorting catalog.specs directly in JSX reordered
   // the state array on every render. Copy first.
@@ -958,6 +965,27 @@ export default function AdminBilling() {
                   />
                 </div>
 
+                <Select name="topupMode" value={topupModeFilter} onValueChange={(val) => {
+                  if (val !== 'all' && val !== 'production' && val !== 'sandbox') return
+                  setTopupModeFilter(val)
+                  setTopupPage(1)
+                }}>
+                  <SelectTrigger aria-label={t('billing.admin.allModes')} className="h-9 w-36 shrink-0 text-xs">
+                    <span>
+                      {topupModeFilter === 'all'
+                        ? t('billing.admin.allModes')
+                        : topupModeFilter === 'sandbox'
+                          ? t('billing.admin.sandboxMode')
+                          : t('billing.admin.productionMode')}
+                    </span>
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">{t('billing.admin.allModes')}</SelectItem>
+                    <SelectItem value="production">{t('billing.admin.productionMode')}</SelectItem>
+                    <SelectItem value="sandbox">{t('billing.admin.sandboxMode')}</SelectItem>
+                  </SelectContent>
+                </Select>
+
                 <Select value={topupStatusFilter} onValueChange={(val) => {
                   if (!val) return
                   setTopupStatusFilter(val)
@@ -1017,7 +1045,17 @@ export default function AdminBilling() {
                     return (
                       <TableRow key={topup.id} className="transition-colors hover:bg-muted/40">
                         <TableCell className="py-2 pl-4 font-mono text-[11px] font-semibold tabular-nums text-foreground">
-                          #TOP-{topup.id}
+                          <span className="inline-flex items-center gap-1.5">
+                            <span>#TOP-{topup.id}</span>
+                            {topup.sandbox && (
+                              <Badge
+                                variant="outline"
+                                className="border-amber-500/30 bg-amber-500/10 px-1.5 py-0 font-sans text-[10px] font-medium text-amber-600 dark:text-amber-400"
+                              >
+                                {t('billing.sandboxBadge')}
+                              </Badge>
+                            )}
+                          </span>
                         </TableCell>
 
                         <TableCell className="py-2">
@@ -1033,12 +1071,34 @@ export default function AdminBilling() {
                         </TableCell>
 
                         <TableCell className="py-2 text-right">
-                          <span className="text-xs font-semibold tabular-nums">{formatCredits(topup.credits)}</span>
-                          <span className="ml-1 text-[11px] text-muted-foreground">{t('billing.credits')}</span>
+                          {topup.sandbox ? (
+                            <>
+                              <span className="text-xs font-semibold tabular-nums text-amber-600 dark:text-amber-400">{formatCredits(topup.credits)}</span>
+                              <span className="ml-1 text-[11px] text-muted-foreground">{t('billing.sandboxCreditsLabel')}</span>
+                            </>
+                          ) : (
+                            <>
+                              <span className="text-xs font-semibold tabular-nums">{formatCredits(topup.credits)}</span>
+                              <span className="ml-1 text-[11px] text-muted-foreground">{t('billing.credits')}</span>
+                            </>
+                          )}
                         </TableCell>
 
-                        <TableCell className="py-2 text-right text-xs font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
-                          {formatMoney(topup.amount_minor, topup.currency)}
+                        <TableCell className="py-2 text-right">
+                          {topup.sandbox ? (
+                            <div className="flex flex-col items-end">
+                              <span className="text-xs font-semibold tabular-nums text-muted-foreground">
+                                {formatMoney(topup.amount_minor, topup.currency)}
+                              </span>
+                              <span className="text-[10px] text-amber-600 dark:text-amber-400">
+                                {t('billing.admin.simulatedAmount')}
+                              </span>
+                            </div>
+                          ) : (
+                            <span className="text-xs font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
+                              {formatMoney(topup.amount_minor, topup.currency)}
+                            </span>
+                          )}
                         </TableCell>
 
                         <TableCell className="py-2 text-[11px] tabular-nums text-muted-foreground">

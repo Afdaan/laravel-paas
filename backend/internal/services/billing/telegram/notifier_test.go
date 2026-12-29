@@ -24,7 +24,7 @@ func TestTelegramNotifierFormatMessage(t *testing.T) {
 		BalanceBefore:  100000,
 		BalanceAfter:   150000,
 		HasBalanceInfo: true,
-		Provider:       "pakasir",
+		Provider:       "midtrans",
 		Status:         models.TopupStatusPaid,
 		PaidAt:         &paidAt,
 	}
@@ -34,7 +34,7 @@ func TestTelegramNotifierFormatMessage(t *testing.T) {
 		t.Fatal("expected formatted message, got empty string")
 	}
 
-	if !containsSubstring(text, "TOP-UP SUCCESSFUL") || !containsSubstring(text, "test@example.com") || !containsSubstring(text, "Rp 50.000") || !containsSubstring(text, "Pakasir") || !containsSubstring(text, "100000 ➔ <b>150000 Credits</b>") {
+	if !containsSubstring(text, "TOP-UP SUCCESSFUL") || !containsSubstring(text, "test@example.com") || !containsSubstring(text, "Rp 50.000") || !containsSubstring(text, "Midtrans") || !containsSubstring(text, "100000 ➔ <b>150000 Credits</b>") {
 		t.Fatalf("unexpected formatted text: %s", text)
 	}
 }

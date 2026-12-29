@@ -34,7 +34,11 @@ func (h *SettingHandler) List(c *fiber.Ctx) error {
 		return apperr.New(500, "SETTING_FETCH_FAILED", "Failed to fetch system settings")
 	}
 
-	settingsMap, _ := h.service.ListAll()
+	settingsMap := make(map[string]string, len(settings))
+	for _, item := range settings {
+		settingsMap[item.Key] = item.Value
+	}
+	provider := settingsMap[models.SettingDefaultPaymentProvider]
 	settingsMap[models.SettingBaseDomain] = h.cfg.BaseDomain
 	settingsMap[models.SettingProjectDomain] = h.cfg.ProjectDomain
 	for i := range settings {
@@ -49,6 +53,11 @@ func (h *SettingHandler) List(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{
 		"data": settings,
 		"map":  settingsMap,
+		"payment": fiber.Map{"environment": h.cfg.AppEnv, "billing_enabled": h.cfg.BillingEnabled, "provider": models.NormalizePaymentProvider(provider), "available": fiber.Map{
+			models.BillingProviderDuitku:          h.cfg.PaymentReady(models.BillingProviderDuitku),
+			models.BillingProviderMidtrans:        h.cfg.PaymentReady(models.BillingProviderMidtrans),
+			models.BillingProviderMidtransSandbox: h.cfg.PaymentReady(models.BillingProviderMidtransSandbox),
+		}},
 	})
 }
 

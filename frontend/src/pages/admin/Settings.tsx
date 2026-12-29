@@ -29,6 +29,72 @@ import {
   DialogFooter,
 } from '@/components/ui/dialog'
 
+type PaymentGatewayChoice = 'disabled' | 'duitku' | 'midtrans'
+type PaymentModeChoice = '' | 'sandbox' | 'production'
+type PaymentEnvironment = '' | 'development' | 'production'
+type SavedPaymentProvider = 'disabled' | 'duitku_sandbox' | 'midtrans_sandbox' | 'midtrans'
+
+interface PaymentAvailability {
+  duitku_sandbox: boolean;
+  midtrans_sandbox: boolean;
+  midtrans: boolean;
+}
+
+interface PaymentSettingsStatus {
+  provider?: string;
+  environment?: string;
+  billing_enabled?: boolean;
+  available?: Partial<PaymentAvailability>;
+}
+
+const DEFAULT_AVAILABILITY: PaymentAvailability = {
+  duitku_sandbox: false,
+  midtrans_sandbox: false,
+  midtrans: false,
+}
+
+function parsePaymentEnvironment(raw?: string): PaymentEnvironment {
+  const normalized = (raw || '').trim().toLowerCase()
+  if (normalized === 'development' || normalized === 'production') {
+    return normalized
+  }
+  return ''
+}
+
+function parseSavedProvider(raw?: string): SavedPaymentProvider {
+  const normalized = (raw || '').trim().toLowerCase()
+  if (
+    normalized === 'disabled' ||
+    normalized === 'duitku_sandbox' ||
+    normalized === 'midtrans_sandbox' ||
+    normalized === 'midtrans'
+  ) {
+    return normalized
+  }
+  return 'disabled'
+}
+
+function providerToSelection(provider: SavedPaymentProvider): {
+  gateway: PaymentGatewayChoice
+  mode: PaymentModeChoice
+} {
+  if (provider === 'duitku_sandbox') return { gateway: 'duitku', mode: 'sandbox' }
+  if (provider === 'midtrans_sandbox') return { gateway: 'midtrans', mode: 'sandbox' }
+  if (provider === 'midtrans') return { gateway: 'midtrans', mode: 'production' }
+  return { gateway: 'disabled', mode: '' }
+}
+
+function selectionToProvider(
+  gateway: PaymentGatewayChoice,
+  mode: PaymentModeChoice,
+): '' | SavedPaymentProvider {
+  if (gateway === 'disabled') return 'disabled'
+  if (gateway === 'duitku' && mode === 'sandbox') return 'duitku_sandbox'
+  if (gateway === 'midtrans' && mode === 'sandbox') return 'midtrans_sandbox'
+  if (gateway === 'midtrans' && mode === 'production') return 'midtrans'
+  return ''
+}
+
 interface PlatformSettings {
   default_payment_provider?: string;
   base_domain?: string;
@@ -48,10 +114,13 @@ const AdminSettings = () => {
   const [isLoading, setIsLoading] = useState(true)
   const [isSaving, setIsSaving] = useState(false)
 
-  // Payment provider state
-  const [savedProvider, setSavedProvider] = useState('')
-  const [selectedProvider, setSelectedProvider] = useState('')
-  const [pendingProvider, setPendingProvider] = useState('')
+  // Payment provider state (two independent inspection controls + single atomic save)
+  const [savedProvider, setSavedProvider] = useState<SavedPaymentProvider>('disabled')
+  const [selectedGateway, setSelectedGateway] = useState<PaymentGatewayChoice>('disabled')
+  const [selectedMode, setSelectedMode] = useState<PaymentModeChoice>('')
+  const [paymentEnvironment, setPaymentEnvironment] = useState<PaymentEnvironment>('')
+  const [isBillingEnabled, setIsBillingEnabled] = useState(true)
+  const [paymentAvailable, setPaymentAvailable] = useState<PaymentAvailability>(DEFAULT_AVAILABILITY)
   const [providerReason, setProviderReason] = useState('')
   const [isProviderModalOpen, setIsProviderModalOpen] = useState(false)
   const [isChangingProvider, setIsChangingProvider] = useState(false)
@@ -61,12 +130,25 @@ const AdminSettings = () => {
     try {
       const response = await settingsAPI.list()
       const map = response.data.map || {}
+      const paymentInfo = response.data.payment as PaymentSettingsStatus | undefined
       setSettings(map)
-      const rawProvider = (map.default_payment_provider || '').trim().toLowerCase()
-      const isValid = rawProvider === 'pakasir' || rawProvider === 'midtrans'
-      const provider = isValid ? rawProvider : ''
+      // Never fall back to env/default_payment_provider; empty or unrecognized means disabled.
+      const provider = parseSavedProvider(paymentInfo?.provider)
+      const selection = providerToSelection(provider)
       setSavedProvider(provider)
-      setSelectedProvider(provider)
+      setSelectedGateway(selection.gateway)
+      setSelectedMode(selection.mode)
+      setPaymentEnvironment(parsePaymentEnvironment(paymentInfo?.environment))
+      setIsBillingEnabled(paymentInfo?.billing_enabled !== false)
+      if (paymentInfo?.available) {
+        setPaymentAvailable({
+          duitku_sandbox: Boolean(paymentInfo.available.duitku_sandbox),
+          midtrans_sandbox: Boolean(paymentInfo.available.midtrans_sandbox),
+          midtrans: Boolean(paymentInfo.available.midtrans),
+        })
+      } else {
+        setPaymentAvailable(DEFAULT_AVAILABILITY)
+      }
     } catch (error) {
       toast.error(t('admin.settings.loading'))
     } finally {
@@ -82,34 +164,41 @@ const AdminSettings = () => {
     setSettings(prev => ({ ...prev, [key]: value }))
   }
 
-  const handleProviderSelect = (newProvider: string) => {
-    if (newProvider === savedProvider) {
-      setSelectedProvider(newProvider)
-      return
-    }
-    setPendingProvider(newProvider)
-    setSelectedProvider(newProvider)
+  const targetProvider = selectionToProvider(selectedGateway, selectedMode)
+  const isDisabling = targetProvider === 'disabled'
+  const isTargetAvailable = isDisabling
+    ? true
+    : targetProvider !== '' && paymentAvailable[targetProvider]
+  const isBlockedByBillingDisabled = !isDisabling && targetProvider !== '' && !isBillingEnabled
+  const hasProviderChanges = targetProvider !== '' && targetProvider !== savedProvider
+  const canApplyPaymentChange =
+    isSuperAdmin &&
+    !isChangingProvider &&
+    isTargetAvailable &&
+    !isBlockedByBillingDisabled &&
+    hasProviderChanges
+
+  const handleOpenProviderSwitch = () => {
+    if (!canApplyPaymentChange) return
     setProviderReason('')
     setIsProviderModalOpen(true)
   }
 
   const handleConfirmProviderSwitch = async () => {
-    if (!providerReason.trim()) return
+    if (!providerReason.trim() || !canApplyPaymentChange || !targetProvider) return
     setIsChangingProvider(true)
     try {
       await billingAPI.updatePaymentProvider({
-        provider: pendingProvider,
+        provider: targetProvider,
         reason: providerReason.trim(),
       })
-      setSavedProvider(pendingProvider)
-      setSelectedProvider(pendingProvider)
-      setSettings(prev => ({ ...prev, default_payment_provider: pendingProvider }))
+      setSavedProvider(targetProvider)
+      setSettings(prev => ({ ...prev, default_payment_provider: targetProvider }))
       setIsProviderModalOpen(false)
       setProviderReason('')
-      toast.success('Payment provider updated successfully')
+      toast.success(t('admin.settings.payment.updated'))
     } catch (error: any) {
-      setSelectedProvider(savedProvider)
-      toast.error(error?.response?.data?.message || 'Failed to update payment provider')
+      toast.error(error?.response?.data?.message || t('admin.settings.payment.updateFailed'))
     } finally {
       setIsChangingProvider(false)
     }
@@ -266,41 +355,128 @@ const AdminSettings = () => {
           </CardContent>
         </Card>
 
-        {/* Payment Gateway Provider Selector */}
+        {/* Payment Gateway Provider & Mode Selector */}
         <Card className="lg:col-span-2 overflow-hidden relative group border-emerald-500/20 bg-gradient-to-br from-background to-emerald-500/5">
           <CardHeader className="flex flex-row items-center gap-4 pb-2">
             <div className="w-12 h-12 bg-emerald-500/10 rounded-xl flex items-center justify-center text-emerald-500">
               <Zap className="w-6 h-6" />
             </div>
             <div>
-              <CardTitle className="text-xl">Default Payment Gateway Provider</CardTitle>
-              <p className="text-xs text-muted-foreground font-semibold uppercase tracking-wider mt-1">Active Gateway Routing</p>
+              <CardTitle className="text-xl">{t('admin.settings.payment.title')}</CardTitle>
+              <p className="text-xs text-muted-foreground font-semibold uppercase tracking-wider mt-1">{t('admin.settings.payment.subtitle')}</p>
             </div>
           </CardHeader>
           <CardContent className="pt-4">
-            <div className="space-y-4 max-w-md">
+            <div className="space-y-4 max-w-2xl">
               <div className="flex items-center justify-between">
-                <Label className="text-xs uppercase tracking-wider text-muted-foreground font-semibold">Active Provider</Label>
+                <span className="text-xs uppercase tracking-wider text-muted-foreground font-semibold">
+                  {t('admin.settings.payment.subtitle')}
+                </span>
                 {!isSuperAdmin && (
                   <span className="text-[10px] font-bold text-amber-500 bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/20 uppercase tracking-widest">
-                    Superadmin Required
+                    {t('admin.settings.payment.superadminRequired')}
                   </span>
                 )}
               </div>
-              <select
-                aria-label="Active Provider"
-                className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
-                value={selectedProvider}
-                disabled={!isSuperAdmin || isChangingProvider}
-                onChange={(e) => handleProviderSelect(e.target.value)}
-              >
-                {!savedProvider && <option value="" disabled>Select a payment provider...</option>}
-                <option value="pakasir">Pakasir (Direct QRIS/VA)</option>
-                <option value="midtrans">Midtrans (Snap Gateway)</option>
-              </select>
-              <p className="text-xs text-muted-foreground">
-                All top-ups without an explicit package provider override will use this payment gateway. Changing this setting takes effect immediately across all users and requires superadmin authorization with an audit reason.
-              </p>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <Label htmlFor="payment-gateway-select" className="text-xs uppercase tracking-wider text-muted-foreground font-semibold">
+                    {t('admin.settings.payment.gatewayLabel')}
+                  </Label>
+                  <select
+                    id="payment-gateway-select"
+                    aria-label={t('admin.settings.payment.gatewayLabel')}
+                    className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+                    value={selectedGateway}
+                    disabled={!isSuperAdmin || isChangingProvider}
+                    onChange={(e) => {
+                      const nextGateway = e.target.value as PaymentGatewayChoice
+                      setSelectedGateway(nextGateway)
+                      if (nextGateway === 'disabled') {
+                        setSelectedMode('')
+                      }
+                    }}
+                  >
+                    <option value="disabled">{t('admin.settings.payment.gatewayDisabled')}</option>
+                    <option value="duitku">{t('admin.settings.payment.gatewayDuitku')}</option>
+                    <option value="midtrans">{t('admin.settings.payment.gatewayMidtrans')}</option>
+                  </select>
+                </div>
+
+                <div className={`space-y-1.5 ${selectedGateway === 'disabled' ? 'opacity-50' : ''}`}>
+                  <Label htmlFor="payment-mode-select" className="text-xs uppercase tracking-wider text-muted-foreground font-semibold">
+                    {t('admin.settings.payment.modeLabel')}
+                  </Label>
+                  <select
+                    id="payment-mode-select"
+                    aria-label={t('admin.settings.payment.modeLabel')}
+                    className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+                    value={selectedMode}
+                    disabled={!isSuperAdmin || isChangingProvider || selectedGateway === 'disabled'}
+                    onChange={(e) => setSelectedMode(e.target.value as PaymentModeChoice)}
+                  >
+                    {!selectedMode && <option value="" disabled>{t('admin.settings.payment.selectModePlaceholder')}</option>}
+                    <option value="sandbox">{t('admin.settings.payment.modeSandbox')}</option>
+                    <option value="production">{t('admin.settings.payment.modeProduction')}</option>
+                  </select>
+                </div>
+              </div>
+
+              {!isBillingEnabled && (
+                <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300">
+                  {t('admin.settings.payment.billingDisabledNote')}
+                </div>
+              )}
+
+              {selectedGateway === 'disabled' ? (
+                <p className="text-xs text-muted-foreground">
+                  {t('admin.settings.payment.disabledNote')}
+                </p>
+              ) : selectedMode === 'production' && !isTargetAvailable && paymentEnvironment === 'development' ? (
+                <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300">
+                  {t('admin.settings.payment.productionDisabledInDevelopment')}
+                </div>
+              ) : selectedGateway === 'duitku' && selectedMode === 'production' ? (
+                <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300">
+                  {t('admin.settings.payment.duitkuProductionUnavailable')}
+                </div>
+              ) : selectedGateway === 'midtrans' && selectedMode === 'production' && !paymentAvailable.midtrans ? (
+                <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300">
+                  {t('admin.settings.payment.midtransProductionUnavailable')}
+                </div>
+              ) : selectedMode === 'sandbox' && !isTargetAvailable && paymentEnvironment === 'production' ? (
+                <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300">
+                  {t('admin.settings.payment.sandboxDisabledInProduction')}
+                </div>
+              ) : selectedMode === 'sandbox' && !isTargetAvailable ? (
+                <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300">
+                  {t('admin.settings.payment.sandboxNoteUnavailable')}
+                </div>
+              ) : selectedMode === 'sandbox' ? (
+                <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300">
+                  {t('admin.settings.payment.sandboxNoteAvailable')}
+                </div>
+              ) : selectedGateway === 'midtrans' && selectedMode === 'production' ? (
+                <p className="text-xs text-muted-foreground">
+                  {t('admin.settings.payment.productionNoteAvailable')}
+                </p>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  {t('admin.settings.payment.selectCompleteNote')}
+                </p>
+              )}
+
+              <div className="flex items-center gap-3">
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={!canApplyPaymentChange}
+                  onClick={handleOpenProviderSwitch}
+                >
+                  {t('admin.settings.payment.applyChanges')}
+                </Button>
+              </div>
             </div>
           </CardContent>
         </Card>
@@ -310,24 +486,33 @@ const AdminSettings = () => {
       <Dialog open={isProviderModalOpen} onOpenChange={(open) => {
         if (!open) {
           setIsProviderModalOpen(false)
-          setSelectedProvider(savedProvider)
           setProviderReason('')
         }
       }}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>Confirm Payment Gateway Switch</DialogTitle>
+            <DialogTitle>{t('admin.settings.payment.confirmTitle')}</DialogTitle>
             <DialogDescription>
-              Switching default payment gateway to <strong className="capitalize">{pendingProvider}</strong>. All subsequent top-up checkouts will route through this gateway. An audit log entry will be recorded.
+              {selectedGateway === 'disabled'
+                ? t('admin.settings.payment.confirmDescDisabled')
+                : selectedMode === 'sandbox'
+                  ? t('admin.settings.payment.confirmDescSandbox', {
+                      gateway: selectedGateway === 'duitku'
+                        ? t('admin.settings.payment.gatewayDuitku')
+                        : t('admin.settings.payment.gatewayMidtrans'),
+                    })
+                  : t('admin.settings.payment.confirmDescProduction', {
+                      gateway: t('admin.settings.payment.gatewayMidtrans'),
+                    })}
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3 py-2">
             <Label htmlFor="provider-switch-reason" className="text-xs uppercase tracking-wider font-semibold text-muted-foreground">
-              Reason for Change <span className="text-rose-500">*</span>
+              {t('admin.settings.payment.reasonLabel')} <span className="text-rose-500">*</span>
             </Label>
             <Input
               id="provider-switch-reason"
-              placeholder="e.g. Gateway maintenance failover"
+              placeholder={t('admin.settings.payment.reasonPlaceholder')}
               value={providerReason}
               onChange={(e) => setProviderReason(e.target.value)}
               disabled={isChangingProvider}
@@ -339,18 +524,17 @@ const AdminSettings = () => {
               disabled={isChangingProvider}
               onClick={() => {
                 setIsProviderModalOpen(false)
-                setSelectedProvider(savedProvider)
                 setProviderReason('')
               }}
             >
-              Cancel
+              {t('common.cancel')}
             </Button>
             <Button
-              disabled={!providerReason.trim() || isChangingProvider}
+              disabled={!providerReason.trim() || !canApplyPaymentChange}
               onClick={handleConfirmProviderSwitch}
             >
               {isChangingProvider ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : null}
-              Confirm Switch
+              {t('admin.settings.payment.confirmSwitch')}
             </Button>
           </DialogFooter>
         </DialogContent>

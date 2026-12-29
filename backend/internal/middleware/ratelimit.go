@@ -121,7 +121,7 @@ var (
 	topupReconcileUserLimiter = NewRateLimiter(30, 1*time.Minute)  // 30 req/min per user
 	topupReconcileIPLimiter   = NewRateLimiter(60, 1*time.Minute)  // 60 req/min per IP
 	midtransWebhookLimiter    = NewRateLimiter(300, 1*time.Minute) // 300 req/min per IP
-	pakasirWebhookLimiter     = NewRateLimiter(300, 1*time.Minute) // 300 req/min per IP
+	duitkuWebhookLimiter      = NewRateLimiter(300, 1*time.Minute) // 300 req/min per IP
 )
 
 // RateLimitLogin applies rate limiting to login endpoint
@@ -674,11 +674,11 @@ func RateLimitMidtransWebhook(redis distributedRateLimiter) fiber.Handler {
 	}
 }
 
-// RateLimitPakasirWebhook applies provider-aware rate limiting for Pakasir webhooks
-func RateLimitPakasirWebhook(redis distributedRateLimiter) fiber.Handler {
+// RateLimitDuitkuWebhook applies provider-aware rate limiting for Duitku webhooks
+func RateLimitDuitkuWebhook(redis distributedRateLimiter) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		ip := c.IP()
-		key := "webhook:pakasir:ip:" + ip
+		key := "webhook:duitku:ip:" + ip
 		if redis != nil {
 			allowed, ttl, err := redis.RateLimit(key, 300, time.Minute)
 			if err == nil {
@@ -694,7 +694,7 @@ func RateLimitPakasirWebhook(redis distributedRateLimiter) fiber.Handler {
 			}
 		}
 
-		allowed, sec := pakasirWebhookLimiter.Allow(key)
+		allowed, sec := duitkuWebhookLimiter.Allow(key)
 		if !allowed {
 			c.Set("Retry-After", strconv.Itoa(sec))
 			return apperr.NewRateLimited(formatRateLimitMsg("Too many webhook requests", sec), sec)

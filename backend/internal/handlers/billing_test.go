@@ -14,8 +14,11 @@ import (
 	"github.com/glebarez/sqlite"
 	"github.com/gofiber/fiber/v2"
 	"github.com/laravel-paas/backend/internal/services/billing"
+	"github.com/laravel-paas/backend/internal/services/billing/duitku"
 	"github.com/laravel-paas/shared/config"
 	"github.com/laravel-paas/shared/models"
+	"github.com/laravel-paas/shared/repositories"
+	"github.com/laravel-paas/shared/services/setting"
 	"gorm.io/gorm"
 )
 
@@ -98,12 +101,12 @@ func TestUpdatePaymentProviderEndpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cfg := &config.Config{
-		BillingEnabled:      true,
-		BillingTopupEnabled: true,
-		PakasirEnabled:      true,
-		PakasirProjectSlug:  "slug-1",
-		PakasirAPIKey:       "key-1",
+	cfg := duitkuHandlerConfig()
+	cfg.MidtransMerchantID = "merchant"
+	cfg.MidtransServerKey = "SB-server"
+	repo := repositories.NewSettingRepository(db)
+	if err := repo.Upsert(models.SettingDefaultPaymentProvider, "pakasir"); err != nil {
+		t.Fatal(err)
 	}
 	catalogService := billing.NewCatalogService(db, cfg)
 	handler := NewBillingHandler(catalogService)
@@ -115,7 +118,7 @@ func TestUpdatePaymentProviderEndpoint(t *testing.T) {
 		return handler.UpdatePaymentProvider(c)
 	})
 
-	body := `{"provider":"pakasir","reason":"Enabling Pakasir as primary gateway"}`
+	body := `{"provider":"duitku_sandbox","reason":"Enabling Duitku as primary gateway"}`
 	req := httptest.NewRequest(http.MethodPut, "/admin/billing/payment-provider", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Request-ID", "req-test-provider-switch-1")
@@ -127,30 +130,137 @@ func TestUpdatePaymentProviderEndpoint(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected status 200 OK, got %d", resp.StatusCode)
 	}
+	app.Get("/settings", NewSettingHandler(setting.NewSettingService(repo, nil), cfg).List)
+	listed, err := app.Test(httptest.NewRequest(http.MethodGet, "/settings", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listed.Body.Close()
+	var result struct {
+		Payment struct {
+			Provider       string
+			BillingEnabled bool `json:"billing_enabled"`
+			Available      map[string]bool
+		}
+	}
+	if err := json.NewDecoder(listed.Body).Decode(&result); err != nil {
+		t.Fatal(err)
+	}
+	modes := result.Payment.Available
+	if !result.Payment.BillingEnabled || result.Payment.Provider != "duitku_sandbox" || !modes["duitku_sandbox"] || !modes["midtrans_sandbox"] || modes["midtrans"] || len(modes) != 3 {
+		t.Fatal(result)
+	}
+	for provider, want := range map[string]int{"midtrans_sandbox": 200, "midtrans": 400, "duitku": 400} {
+		req := httptest.NewRequest(http.MethodPut, "/admin/billing/payment-provider", strings.NewReader(`{"provider":"`+provider+`","reason":"switch gateway"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Request-ID", "switch-"+provider)
+		resp, err := app.Test(req)
+		if err != nil || resp.StatusCode != want {
+			t.Fatal(provider, resp, err)
+		}
+		resp.Body.Close()
+	}
+	if got := repo.GetValue(models.SettingDefaultPaymentProvider, ""); got != "midtrans_sandbox" {
+		t.Fatal(got)
+	}
+	cfg.BillingEnabled = false
+	for _, tc := range []struct {
+		provider string
+		want     int
+	}{{"disabled", 200}, {"midtrans_sandbox", 400}, {"", 400}} {
+		req := httptest.NewRequest(http.MethodPut, "/admin/billing/payment-provider", strings.NewReader(`{"provider":"`+tc.provider+`","reason":"pause checkout"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Request-ID", "pause-"+tc.provider)
+		resp, err := app.Test(req)
+		if err != nil || resp.StatusCode != tc.want {
+			t.Fatal(tc, resp, err)
+		}
+		resp.Body.Close()
+	}
+	if got := repo.GetValue(models.SettingDefaultPaymentProvider, ""); got != "disabled" {
+		t.Fatal(got)
+	}
 }
 
-type fakePakasirGatewayForHandlerTest struct {
-	detailStatus string
+func duitkuHandlerConfig() *config.Config {
+	return &config.Config{
+		BillingEnabled:     true,
+		FrontendURL:        "https://example.test",
+		DuitkuMerchantCode: "D123", DuitkuAPIKey: "sandbox-test", AppEnv: "development",
+	}
 }
 
-func (f *fakePakasirGatewayForHandlerTest) CreateTransaction(ctx context.Context, orderID string, amount int64, paymentType string) (billing.PakasirCreateResponse, error) {
-	return billing.PakasirCreateResponse{PaymentNumber: "https://app.pakasir.com/pay/runara/" + strconv.FormatInt(amount, 10) + "?order_id=" + orderID}, nil
+type handlerDuitkuGateway struct{ *duitku.Client }
+
+func (handlerDuitkuGateway) CreateInvoice(context.Context, string, int64, string, string, string) (duitku.Invoice, error) {
+	return duitku.Invoice{Reference: "D123ref", PaymentURL: "https://app-sandbox.duitku.com/redirect_checkout?reference=D123ref"}, nil
 }
 
-func (f *fakePakasirGatewayForHandlerTest) SimulatePayment(ctx context.Context, orderID string, amount int64) error {
-	return nil
+func (handlerDuitkuGateway) GetTransactionStatus(_ context.Context, orderID string) (duitku.Status, error) {
+	return duitku.Status{OrderID: orderID, Amount: 10000, Reference: "D123ref", StatusCode: "00"}, nil
 }
 
-func (f *fakePakasirGatewayForHandlerTest) CancelTransaction(ctx context.Context, orderID string, amount int64) error {
-	return nil
-}
-
-func (f *fakePakasirGatewayForHandlerTest) GetTransactionDetail(ctx context.Context, orderID string, amount int64) (billing.PakasirTransactionDetail, error) {
-	return billing.PakasirTransactionDetail{
-		OrderID: orderID,
-		Amount:  amount,
-		Status:  f.detailStatus,
-	}, nil
+func TestDuitkuWebhookRequiresSignedFormAndCreditsSandboxOnce(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&models.User{}, &models.Wallet{}, &models.WalletLedgerEntry{}, &models.TopupPackage{}, &models.Topup{}, &models.PaymentEvent{}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := duitkuHandlerConfig()
+	gateway := handlerDuitkuGateway{duitku.NewClient(cfg.DuitkuMerchantCode, cfg.DuitkuAPIKey)}
+	topupSvc := billing.NewTopupService(db, billing.NewWalletService(db), cfg, nil, gateway)
+	handler := NewBillingHandlerWithTopups(billing.NewCatalogService(db, cfg), topupSvc)
+	wallet := models.Wallet{UserID: 1, BalanceCredits: 20}
+	if err := db.Create(&wallet).Error; err != nil {
+		t.Fatal(err)
+	}
+	reference := "D123ref"
+	topup := models.Topup{
+		WalletID: wallet.ID, ClientIdempotencyKey: "callback", Provider: models.BillingProviderDuitku,
+		ProviderOrderID: "topup-1", ProviderTransactionID: &reference, ProviderRequestState: "ready",
+		Currency: models.BillingCurrencyIDR, AmountMinor: 10000, Credits: 100, Status: models.TopupStatusPending,
+	}
+	if err := db.Create(&topup).Error; err != nil {
+		t.Fatal(err)
+	}
+	app := fiber.New(fiber.Config{ErrorHandler: ErrorHandler})
+	app.Post("/webhooks/duitku", handler.DuitkuWebhook)
+	const signed = "merchantCode=D123&amount=010000&merchantOrderId=topup-1&reference=D123ref&paymentCode=QR&resultCode=00&publisherOrderId=publisher&signature=2fce98ecf04a281ebdadee8b8a3f74ea5c102e15436e3fb35e8baec75554d567"
+	const form = "application/x-www-form-urlencoded"
+	for _, tc := range []struct {
+		env, media, body string
+		accepted         bool
+	}{
+		{"production", form, signed, false},
+		{"development", "application/json", signed, false},
+		{"development", form, signed + "0", false},
+		{"development", form, signed + "&amount=10000", false},
+		{"development", form, signed, true},
+		{"development", form, signed, true},
+	} {
+		cfg.AppEnv = tc.env
+		req := httptest.NewRequest(http.MethodPost, "/webhooks/duitku", strings.NewReader(tc.body))
+		req.Header.Set("Content-Type", tc.media)
+		resp, err := app.Test(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (tc.accepted && resp.StatusCode != 200) || (!tc.accepted && resp.StatusCode/100 != 4) {
+			t.Fatalf("accepted=%v, got status %d", tc.accepted, resp.StatusCode)
+		}
+		if err := db.First(&wallet, wallet.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		var want int64
+		if tc.accepted {
+			want = 100
+		}
+		if wallet.BalanceCredits != 20+want {
+			t.Fatalf("wallet balance=%d", wallet.BalanceCredits)
+		}
+	}
 }
 
 func TestReconcileTopupByRefEndpoint(t *testing.T) {
@@ -158,7 +268,7 @@ func TestReconcileTopupByRefEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AutoMigrate(&models.User{}, &models.Wallet{}, &models.WalletLedgerEntry{}, &models.TopupPackage{}, &models.Topup{}, &models.PaymentEvent{}, &models.BillingProfile{}); err != nil {
+	if err := db.AutoMigrate(&models.User{}, &models.Wallet{}, &models.WalletLedgerEntry{}, &models.TopupPackage{}, &models.Topup{}, &models.PaymentEvent{}, &models.BillingProfile{}, &models.Setting{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -180,15 +290,14 @@ func TestReconcileTopupByRefEndpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	pakasirGw := &fakePakasirGatewayForHandlerTest{detailStatus: "completed"}
-	cfg := &config.Config{
-		BillingEnabled:      true,
-		BillingTopupEnabled: true,
-		PakasirEnabled:      true,
-		PakasirProjectSlug:  "test-slug",
-		PakasirAPIKey:       "test-key",
+	cfg := duitkuHandlerConfig()
+	duitkuGw := handlerDuitkuGateway{duitku.NewClient(cfg.DuitkuMerchantCode, cfg.DuitkuAPIKey)}
+	topupSvc := billing.NewTopupService(db, billing.NewWalletService(db), cfg, nil, duitkuGw)
+	repo := repositories.NewSettingRepository(db)
+	if err := repo.Upsert(models.SettingDefaultPaymentProvider, models.BillingProviderDuitku); err != nil {
+		t.Fatal(err)
 	}
-	topupSvc := billing.NewTopupService(db, billing.NewWalletService(db), cfg, nil, pakasirGw)
+	topupSvc.SetSettingService(setting.NewSettingService(repo, nil))
 	handler := NewBillingHandlerWithTopups(billing.NewCatalogService(db, cfg), topupSvc)
 
 	view, err := topupSvc.Create(context.Background(), user.ID, "idempotency-key-endpoint", billing.TopupInput{PackageID: pkg.ID})

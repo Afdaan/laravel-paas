@@ -138,7 +138,7 @@ func Setup(
 	secretStoreHandler := handlers.NewSecretStoreHandler(db, cfg, secretStoreService)
 	walletService := billing.NewWalletService(db)
 	billingProfileService := billing.NewBillingProfileService(db)
-	topupService := billing.NewTopupService(db, walletService, cfg, billing.NewMidtransClient(cfg), billing.NewPakasirClient(cfg))
+	topupService := billing.NewTopupService(db, walletService, cfg, billing.NewMidtransClient(cfg))
 	topupService.SetSettingService(settingService)
 	catalogService := billing.NewCatalogServiceWithWallets(db, walletService, cfg)
 	billingHandler := handlers.NewBillingHandlerWithTopups(
@@ -176,7 +176,7 @@ func Setup(
 	auth.Post("/login", middleware.RateLimitLogin(redisService), authHandler.Login)
 	api.Post("/webhooks/github-app", githubAppHandler.Webhook)
 	api.Post("/webhooks/midtrans", middleware.NoStore(), middleware.RateLimitMidtransWebhook(redisService), middleware.MaxBody(8*1024), billingHandler.MidtransWebhook)
-	api.Post("/webhooks/pakasir", middleware.NoStore(), middleware.RateLimitPakasirWebhook(redisService), middleware.MaxBody(8*1024), billingHandler.PakasirWebhook)
+	api.Post("/webhooks/duitku", middleware.NoStore(), middleware.RateLimitDuitkuWebhook(redisService), middleware.MaxBody(8*1024), billingHandler.DuitkuWebhook)
 
 	// Public billing catalog for the marketing landing page (no auth required).
 	api.Get("/public/billing/catalog", middleware.NoStore(), middleware.RateLimitPublicCatalog(redisService), billingHandler.ListActiveCatalog)

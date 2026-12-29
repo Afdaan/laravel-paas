@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/laravel-paas/shared/models"
 )
 
 type JWTPreviousKey struct {
@@ -71,19 +73,14 @@ type Config struct {
 
 	// Billing rollout
 	BillingEnabled         bool
-	BillingTopupEnabled    bool
-	BillingTopupProvider   string
 	BillingGraceDays       int
 	BillingDeployBlockDays int
 	MidtransServerKey      string
 	MidtransClientKey      string
 	MidtransMerchantID     string
-	MidtransProduction     bool
 
-	PakasirEnabled         bool
-	PakasirProjectSlug     string
-	PakasirAPIKey          string
-	PakasirProduction      bool
+	DuitkuMerchantCode string
+	DuitkuAPIKey       string
 
 	// Telegram Bot Payment Notifications
 	TelegramBotPaymentEnabled bool
@@ -234,19 +231,14 @@ func Load() *Config {
 
 		// Billing rollout
 		BillingEnabled:         getEnvBool("BILLING_ENABLED", false),
-		BillingTopupEnabled:    getEnvBool("BILLING_TOPUP_ENABLED", false),
-		BillingTopupProvider:   getEnv("BILLING_TOPUP_PROVIDER", getEnv("PAYMENT_GATEWAY_PROVIDER", "pakasir")),
 		BillingGraceDays:       getEnvInt("BILLING_GRACE_DAYS", 7),
 		BillingDeployBlockDays: getEnvInt("BILLING_DEPLOY_BLOCK_DAYS", 3),
 		MidtransServerKey:      getEnv("MIDTRANS_SERVER_KEY", ""),
 		MidtransClientKey:      getEnv("MIDTRANS_CLIENT_KEY", ""),
 		MidtransMerchantID:     getEnv("MIDTRANS_MERCHANT_ID", ""),
-		MidtransProduction:     getEnvBool("MIDTRANS_IS_PRODUCTION", false),
 
-		PakasirEnabled:         getEnvBool("PAKASIR_ENABLED", false),
-		PakasirProjectSlug:     getEnv("PAKASIR_PROJECT_SLUG", ""),
-		PakasirAPIKey:          getEnv("PAKASIR_API_KEY", ""),
-		PakasirProduction:      getEnvBool("PAKASIR_IS_PRODUCTION", false),
+		DuitkuMerchantCode: getEnv("DUITKU_MERCHANT_CODE", ""),
+		DuitkuAPIKey:       getEnv("DUITKU_API_KEY", ""),
 
 		// Telegram Bot Payment Notifications
 		TelegramBotPaymentEnabled: getEnvBool("TELEGRAM_BOT_PAYMENT_ENABLED", false),
@@ -408,36 +400,34 @@ func (c *Config) validateProductionSecurity(includeAuth bool) error {
 	}
 	c.BaseDomain = baseDomain
 	c.ProjectDomain = projectDomain
-	if c.BillingTopupEnabled && !c.BillingEnabled {
-		return fmt.Errorf("BILLING_TOPUP_ENABLED requires BILLING_ENABLED=true")
-	}
 	if c.BillingEnabled && (c.BillingDeployBlockDays <= 0 || c.BillingGraceDays <= 0 || c.BillingDeployBlockDays >= c.BillingGraceDays) {
 		return fmt.Errorf("BILLING_DEPLOY_BLOCK_DAYS must be positive and less than BILLING_GRACE_DAYS")
 	}
-	if includeAuth && c.BillingTopupEnabled {
-		provider := strings.ToLower(strings.TrimSpace(c.BillingTopupProvider))
-		if provider == "" {
-			provider = "pakasir"
-		}
-		if provider == "midtrans" {
-			if c.MidtransServerKey == "" || c.MidtransMerchantID == "" {
-				return fmt.Errorf("Midtrans credentials (MIDTRANS_SERVER_KEY, MIDTRANS_MERCHANT_ID) are required when selected as default billing provider")
-			}
-		} else if provider == "pakasir" {
-			if !c.PakasirEnabled {
-				return fmt.Errorf("PAKASIR_ENABLED must be true when Pakasir is selected as default billing provider")
-			}
-			if c.PakasirProjectSlug == "" || c.PakasirAPIKey == "" {
-				return fmt.Errorf("Pakasir credentials (PAKASIR_PROJECT_SLUG and PAKASIR_API_KEY) are required when selected as default billing provider")
-			}
-		} else {
-			return fmt.Errorf("invalid billing provider %q: must be midtrans or pakasir", provider)
-		}
-		if c.PakasirEnabled && (c.PakasirProjectSlug == "" || c.PakasirAPIKey == "") {
-			return fmt.Errorf("Pakasir credentials (PAKASIR_PROJECT_SLUG and PAKASIR_API_KEY) are required when PAKASIR_ENABLED=true")
-		}
-	}
 	return nil
+}
+
+func (c *Config) PaymentReady(provider string) bool {
+	if provider == models.BillingProviderDuitku {
+		return c.DuitkuReady()
+	}
+	if c == nil || strings.TrimSpace(c.MidtransMerchantID) == "" || strings.TrimSpace(c.MidtransServerKey) == "" {
+		return false
+	}
+	sandboxKey := strings.HasPrefix(strings.TrimSpace(c.MidtransServerKey), "SB-")
+	return c.AppEnv == "production" && provider == models.BillingProviderMidtrans && !sandboxKey ||
+		c.AppEnv == "development" && provider == models.BillingProviderMidtransSandbox && sandboxKey
+}
+
+func (c *Config) CanTopup(provider string, id uint) bool {
+	return id != 0 && c.PaymentReady(provider) && c.BillingEnabled
+}
+
+func (c *Config) DuitkuReady() bool {
+	if c == nil || c.AppEnv != "development" || strings.TrimSpace(c.DuitkuMerchantCode) == "" || strings.TrimSpace(c.DuitkuAPIKey) == "" {
+		return false
+	}
+	origin, err := NormalizeOrigin(c.FrontendURL)
+	return err == nil && strings.HasPrefix(origin, "https://")
 }
 
 // Helper functions to read environment variables

@@ -506,21 +506,21 @@ func TestCatalogServiceUpdatePaymentProvider(t *testing.T) {
 	}
 
 	cfg := &config.Config{
-		BillingEnabled:      true,
-		BillingTopupEnabled: true,
-		PakasirEnabled:      true,
-		PakasirProjectSlug:  "slug-1",
-		PakasirAPIKey:       "key-1",
-		MidtransServerKey:   "midtrans-server-key",
-		MidtransMerchantID:  "midtrans-merchant-id",
+		BillingEnabled:     true,
+		DuitkuMerchantCode: "merchant",
+		DuitkuAPIKey:       "key",
+		AppEnv:             "development",
+		FrontendURL:        "https://example.com",
+		MidtransServerKey:  "midtrans-server-key",
+		MidtransMerchantID: "midtrans-merchant-id",
 	}
 	service := NewCatalogService(db, cfg)
-	audit := catalogAudit("req-provider-1", "Switching provider to pakasir")
+	audit := catalogAudit("req-provider-1", "Switching provider to Duitku sandbox")
 
-	// 1. Update to pakasir
+	// 1. Update to Duitku sandbox
 	if err := service.UpdateDefaultPaymentProvider(context.Background(), audit, UpdatePaymentProviderInput{
-		Provider: "pakasir",
-		Reason:   "Switching provider to pakasir",
+		Provider: models.BillingProviderDuitku,
+		Reason:   "Switching provider to Duitku sandbox",
 	}); err != nil {
 		t.Fatalf("failed to update payment provider: %v", err)
 	}
@@ -529,8 +529,8 @@ func TestCatalogServiceUpdatePaymentProvider(t *testing.T) {
 	if err := db.Where("setting_key = ?", models.SettingDefaultPaymentProvider).First(&setting).Error; err != nil {
 		t.Fatalf("failed to find updated setting: %v", err)
 	}
-	if setting.Value != "pakasir" {
-		t.Fatalf("setting value = %q, want pakasir", setting.Value)
+	if setting.Value != models.BillingProviderDuitku {
+		t.Fatalf("setting value = %q, want Duitku sandbox", setting.Value)
 	}
 
 	var auditEvent models.BillingAuditEvent
@@ -541,13 +541,13 @@ func TestCatalogServiceUpdatePaymentProvider(t *testing.T) {
 		t.Fatalf("audit target_type = %q, want setting", auditEvent.TargetType)
 	}
 
-	// 2. Disabled pakasir rejects update
-	cfg.PakasirEnabled = false
+	// 2. Missing Duitku key rejects update
+	cfg.DuitkuAPIKey = ""
 	if err := service.UpdateDefaultPaymentProvider(context.Background(), audit, UpdatePaymentProviderInput{
-		Provider: "pakasir",
-		Reason:   "Try switch to disabled pakasir",
+		Provider: models.BillingProviderDuitku,
+		Reason:   "Try switch to disabled Duitku sandbox",
 	}); err == nil {
-		t.Fatal("expected error when PAKASIR_ENABLED=false, got nil")
+		t.Fatal("expected error when Duitku credentials are missing, got nil")
 	}
 }
 
@@ -567,23 +567,19 @@ func TestCatalogServiceUpdateDefaultPaymentProviderIndependentOfRedis(t *testing
 	settingSvc := setting.NewSettingService(settingRepo, redisSvc)
 
 	cfg := &config.Config{
-		BillingEnabled:      true,
-		BillingTopupEnabled: true,
-		PakasirEnabled:      true,
-		PakasirProjectSlug:  "slug-1",
-		PakasirAPIKey:       "key-1",
-		MidtransServerKey:   "midtrans-server-key",
-		MidtransMerchantID:  "midtrans-merchant-id",
+		BillingEnabled: true,
+		AppEnv:         "production", MidtransServerKey: "midtrans-server-key",
+		MidtransMerchantID: "midtrans-merchant-id",
 	}
 
 	catalogSvc := NewCatalogService(db, cfg)
-	topupSvc := NewTopupService(db, NewWalletService(db), cfg, nil, nil)
+	topupSvc := NewTopupService(db, NewWalletService(db), cfg, nil)
 	topupSvc.SetSettingService(settingSvc)
 
-	// 1. Initial state: DB is empty, activeProvider() defaults to Pakasir
+	// An empty setting and environment must not select a gateway implicitly.
 	prov, err := topupSvc.activeProvider(context.Background())
-	if err != nil || prov != models.BillingProviderPakasir {
-		t.Fatalf("expected active provider pakasir, got %s (err: %v)", prov, err)
+	if err == nil || prov != "" {
+		t.Fatalf("expected unavailable provider, got %s (err: %v)", prov, err)
 	}
 
 	// 2. Switch provider to midtrans: should succeed without invoking Redis
@@ -620,13 +616,9 @@ func TestCatalogServiceUpdateDefaultPaymentProviderRetryIsDeterministicAndSkipsD
 	}
 
 	cfg := &config.Config{
-		BillingEnabled:      true,
-		BillingTopupEnabled: true,
-		PakasirEnabled:      true,
-		PakasirProjectSlug:  "slug-1",
-		PakasirAPIKey:       "key-1",
-		MidtransServerKey:   "midtrans-server-key",
-		MidtransMerchantID:  "midtrans-merchant-id",
+		BillingEnabled: true,
+		AppEnv:         "production", MidtransServerKey: "midtrans-server-key",
+		MidtransMerchantID: "midtrans-merchant-id",
 	}
 
 	catalogSvc := NewCatalogService(db, cfg)
@@ -833,7 +825,7 @@ func TestCatalogServiceListUserTopupsIncludesPendingPaymentEvidenceAndSanitizesT
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AutoMigrate(&models.User{}, &models.Wallet{}, &models.Topup{}); err != nil {
+	if err := db.AutoMigrate(&models.User{}, &models.Wallet{}, &models.WalletLedgerEntry{}, &models.Topup{}, &models.Setting{}); err != nil {
 		t.Fatal(err)
 	}
 	user1 := models.User{Email: "user1@example.com", Password: "p", Name: "User 1"}
@@ -841,34 +833,36 @@ func TestCatalogServiceListUserTopupsIncludesPendingPaymentEvidenceAndSanitizesT
 	db.Create(&user1)
 	db.Create(&user2)
 
-	wallet1 := models.Wallet{UserID: user1.ID}
+	wallet1 := models.Wallet{UserID: user1.ID, BalanceCredits: 17}
 	wallet2 := models.Wallet{UserID: user2.ID}
 	db.Create(&wallet1)
 	db.Create(&wallet2)
 
 	// User 1 has 1 pending topup and 1 paid topup
 	now := time.Now().UTC()
+	reference := "order-pending-1"
 	pendingTopup := models.Topup{
-		WalletID:             wallet1.ID,
-		ClientIdempotencyKey: "idem-pending-1",
-		Provider:             models.BillingProviderPakasir,
-		ProviderOrderID:      "order-pending-1",
-		ProviderPaymentToken: "token-qris-12345",
-		ProviderPaymentURL:   "https://app.pakasir.com/pay/order-pending-1",
-		AmountMinor:          100000,
-		Credits:              100,
-		Currency:             "IDR",
-		Status:               models.TopupStatusPending,
-		CreatedAt:            now.Add(-time.Hour),
+		ProviderTransactionID: &reference,
+		WalletID:              wallet1.ID,
+		ClientIdempotencyKey:  "idem-pending-1",
+		Provider:              models.BillingProviderDuitku,
+		ProviderOrderID:       "order-pending-1",
+		ProviderPaymentToken:  reference,
+		ProviderPaymentURL:    "https://app-sandbox.duitku.com/redirect_checkout?reference=order-pending-1",
+		AmountMinor:           100000,
+		Credits:               100,
+		Currency:              "IDR",
+		Status:                models.TopupStatusPending,
+		CreatedAt:             now.Add(-time.Hour),
 	}
 	paidTime := now.Add(-30 * time.Minute)
 	paidTopup := models.Topup{
 		WalletID:             wallet1.ID,
 		ClientIdempotencyKey: "idem-paid-1",
-		Provider:             models.BillingProviderPakasir,
+		Provider:             models.BillingProviderDuitku,
 		ProviderOrderID:      "order-paid-1",
 		ProviderPaymentToken: "token-qris-paid-secret",
-		ProviderPaymentURL:   "https://app.pakasir.com/pay/order-paid-1",
+		ProviderPaymentURL:   "https://app-sandbox.duitku.com/redirect_checkout?reference=order-paid-1",
 		AmountMinor:          50000,
 		Credits:              50,
 		Currency:             "IDR",
@@ -883,10 +877,10 @@ func TestCatalogServiceListUserTopupsIncludesPendingPaymentEvidenceAndSanitizesT
 	user2Topup := models.Topup{
 		WalletID:             wallet2.ID,
 		ClientIdempotencyKey: "idem-user2",
-		Provider:             models.BillingProviderPakasir,
+		Provider:             models.BillingProviderDuitku,
 		ProviderOrderID:      "order-user2",
 		ProviderPaymentToken: "token-user2",
-		ProviderPaymentURL:   "https://app.pakasir.com/pay/order-user2",
+		ProviderPaymentURL:   "https://app-sandbox.duitku.com/redirect_checkout?reference=order-user2",
 		AmountMinor:          20000,
 		Credits:              20,
 		Currency:             "IDR",
@@ -895,7 +889,16 @@ func TestCatalogServiceListUserTopupsIncludesPendingPaymentEvidenceAndSanitizesT
 	}
 	db.Create(&user2Topup)
 
-	catalogSvc := NewCatalogService(db)
+	cfg := &config.Config{
+		BillingEnabled:     true,
+		DuitkuMerchantCode: "merchant", DuitkuAPIKey: "key", AppEnv: "development", FrontendURL: "https://example.com",
+	}
+	setTestProvider(t, db, models.BillingProviderDuitku)
+	catalogSvc := NewCatalogService(db, cfg)
+	walletView, err := catalogSvc.GetWalletView(context.Background(), user1.ID)
+	if err != nil || !walletView.Sandbox || !walletView.TopupEnabled || walletView.BalanceCredits != 17 {
+		t.Fatalf("development wallet=%+v err=%v", walletView, err)
+	}
 
 	// 1. User 1 ListUserTopups
 	res1, err := catalogSvc.ListUserTopups(context.Background(), user1.ID, 1, 10)
@@ -911,8 +914,8 @@ func TestCatalogServiceListUserTopupsIncludesPendingPaymentEvidenceAndSanitizesT
 	if pendingView.ID != pendingTopup.ID || pendingView.Status != models.TopupStatusPending {
 		t.Fatalf("expected pending topup view, got ID=%d Status=%s", pendingView.ID, pendingView.Status)
 	}
-	if pendingView.PaymentToken != "token-qris-12345" || pendingView.PaymentURL != "https://app.pakasir.com/pay/order-pending-1" {
-		t.Fatalf("expected PaymentToken and PaymentURL populated for pending topup, got token=%q url=%q", pendingView.PaymentToken, pendingView.PaymentURL)
+	if !pendingView.Sandbox || pendingView.PaymentToken != "" || pendingView.PaymentURL != pendingTopup.ProviderPaymentURL {
+		t.Fatalf("expected only sandbox checkout URL for pending topup, got token=%q url=%q", pendingView.PaymentToken, pendingView.PaymentURL)
 	}
 
 	// Second item is paid topup
@@ -922,6 +925,16 @@ func TestCatalogServiceListUserTopupsIncludesPendingPaymentEvidenceAndSanitizesT
 	}
 	if paidView.PaymentToken != "" || paidView.PaymentURL != "" {
 		t.Fatalf("expected PaymentToken and PaymentURL stripped for paid topup, got token=%q url=%q", paidView.PaymentToken, paidView.PaymentURL)
+	}
+
+	cfg.AppEnv = "production"
+	walletView, err = catalogSvc.GetWalletView(context.Background(), user1.ID)
+	if err != nil || walletView.Sandbox || walletView.TopupEnabled || walletView.BalanceCredits != 17 {
+		t.Fatalf("production wallet=%+v err=%v", walletView, err)
+	}
+	revoked, err := catalogSvc.ListUserTopups(context.Background(), user1.ID, 1, 10)
+	if err != nil || len(revoked.Data) != 2 || !revoked.Data[0].Sandbox || revoked.Data[0].PaymentURL != "" || revoked.Data[0].PaymentToken != "" {
+		t.Fatalf("cross-environment history=%+v err=%v", revoked, err)
 	}
 
 	// 2. User 2 ListUserTopups should only return user 2's topup (tenant isolation)
@@ -939,7 +952,7 @@ func TestCatalogServiceListUserTopupsIncludesPendingPaymentEvidenceAndSanitizesT
 		t.Fatalf("ListAdminTopups failed: %v", err)
 	}
 	for _, adminView := range adminRes.Data {
-		if adminView.PaymentToken != "" || adminView.PaymentURL != "" {
+		if !adminView.Sandbox || adminView.PaymentToken != "" || adminView.PaymentURL != "" {
 			t.Fatalf("admin topup view leaked payment evidence: ID=%d token=%q url=%q", adminView.ID, adminView.PaymentToken, adminView.PaymentURL)
 		}
 	}

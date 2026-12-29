@@ -1103,17 +1103,27 @@ const (
 )
 
 const (
-	BillingCurrencyIDR      = "IDR"
-	BillingCurrencyUSD      = "USD"
-	BillingProviderMidtrans = "midtrans"
-	BillingProviderPakasir  = "pakasir"
+	BillingCurrencyIDR             = "IDR"
+	BillingCurrencyUSD             = "USD"
+	BillingProviderMidtransSandbox = "midtrans_sandbox"
+	BillingProviderMidtrans        = "midtrans"
+	BillingProviderDisabled        = "disabled"
+	BillingProviderDuitku          = "duitku_sandbox"
 )
+
+func SandboxProvider(provider string) bool {
+	return provider == BillingProviderMidtransSandbox || provider == BillingProviderDuitku
+}
 
 // NormalizePaymentProvider returns normalized provider name or empty string if unsupported.
 func NormalizePaymentProvider(provider string) string {
 	switch strings.ToLower(strings.TrimSpace(provider)) {
-	case BillingProviderPakasir:
-		return BillingProviderPakasir
+	case BillingProviderDisabled:
+		return BillingProviderDisabled
+	case BillingProviderMidtransSandbox:
+		return BillingProviderMidtransSandbox
+	case BillingProviderDuitku:
+		return BillingProviderDuitku
 	case BillingProviderMidtrans:
 		return BillingProviderMidtrans
 	default:
