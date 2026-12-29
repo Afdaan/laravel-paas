@@ -33,7 +33,10 @@ var (
 // we enforce cgroups v2 resource ceilings (--cpus, --memory), disable swap thrashing (--memory-swap equal to limit),
 // prevent SUID escalation (--security-opt=no-new-privileges:true), and restrict process table exhaustion (--pids-limit=250).
 func (s *DockerService) StartWorkerContainer(project *models.Project, imageName, cpuLimit, memoryLimit string) (string, error) {
-	hostPersistentPath := s.storage.GetPersistentHostPath(project)
+	hostPersistentPath, err := s.prepareStorage(project, imageName, false)
+	if err != nil {
+		return "", err
+	}
 	timestamp := time.Now().Unix()
 	containerName := fmt.Sprintf("paas-worker-%s-%d", project.Subdomain, timestamp)
 
@@ -63,10 +66,6 @@ func (s *DockerService) StartWorkerContainer(project *models.Project, imageName,
 		"-v", fmt.Sprintf("%s:/app/data", hostPersistentPath),
 	}
 	if project.DatabaseOption == "sqlite" {
-		// Fail-fast: ensure host sqlite file exists before Docker attempts bind-mount.
-		if err := s.storage.PrepareSQLiteHostFile(project); err != nil {
-			return "", fmt.Errorf("failed to prepare SQLite database file: %w", err)
-		}
 		// Mount only the sqlite file to preserve Laravel's database/migrations and database/seeders.
 		hostSQLiteFile := filepath.Join(hostPersistentPath, "sqlite", "database.sqlite")
 		volumes = append(volumes, "-v", fmt.Sprintf("%s:/var/www/html/database/database.sqlite", hostSQLiteFile))
@@ -222,8 +221,10 @@ func (s *DockerService) StartExistingImage(project *models.Project, projectDomai
 		}
 	}
 
-	s.storage.EnsurePersistentPath(project)
-	hostPersistentPath := s.storage.GetPersistentHostPath(project)
+	hostPersistentPath, err := s.prepareStorage(project, imageName, false)
+	if err != nil {
+		return "", err
+	}
 
 	timestamp := time.Now().Unix()
 	containerName := fmt.Sprintf("paas-project-%s-%d", project.Subdomain, timestamp)
@@ -282,10 +283,6 @@ func (s *DockerService) StartExistingImage(project *models.Project, projectDomai
 		"-v", fmt.Sprintf("%s:/app/data", hostPersistentPath),
 	}
 	if project.DatabaseOption == "sqlite" {
-		// Fail-fast: ensure host sqlite file exists before Docker attempts bind-mount.
-		if err := s.storage.PrepareSQLiteHostFile(project); err != nil {
-			return "", fmt.Errorf("failed to prepare SQLite database file: %w", err)
-		}
 		// Mount only the sqlite file to preserve Laravel's database/migrations and database/seeders.
 		hostSQLiteFile := filepath.Join(hostPersistentPath, "sqlite", "database.sqlite")
 		volumes = append(volumes, "-v", fmt.Sprintf("%s:/var/www/html/database/database.sqlite", hostSQLiteFile))
@@ -304,13 +301,6 @@ func (s *DockerService) StartExistingImage(project *models.Project, projectDomai
 	}
 
 	mainContainerID := strings.TrimSpace(res.Stdout)
-
-	if project.DatabaseOption == "sqlite" {
-		if err := s.EnsureSQLiteFile(mainContainerID); err != nil {
-			_ = utils.RunSilent(30*time.Second, "docker", "rm", "-f", mainContainerID)
-			return "", fmt.Errorf("failed to initialize SQLite database: %w", err)
-		}
-	}
 
 	// Restart Worker if needed
 	if project.Framework != "Laravel" && project.WorkerCommand != "" {
@@ -462,7 +452,7 @@ func (s *DockerService) RunMigrations(ctx context.Context, containerID string) (
 		user = "www-data"
 
 		// Fix permissions before running as www-data to prevent storage/cache write errors
-		if res, err := utils.RunCtx(ctx, 10*time.Second, "docker", "exec", "-u", "root", containerID, "chown", "-R", "www-data:www-data", "storage", "bootstrap/cache"); err != nil {
+		if res, err := utils.RunCtx(ctx, 10*time.Second, "docker", "exec", "-u", "root", containerID, "chown", "-R", "www-data:www-data", "storage/framework", "storage/logs", "bootstrap/cache"); err != nil {
 			slog.Warn("Failed to fix permissions before migration", "containerID", containerID, "error", err, "stderr", res.Stderr)
 		}
 	}
@@ -533,7 +523,7 @@ func (s *DockerService) ExecProjectCommand(project *models.Project, command stri
 
 		// Fix permissions as root before running as www-data to avoid "Permission denied" errors in logs/cache
 		if user != "root" {
-			if res, err := utils.Run(10*time.Second, "docker", "exec", "-u", "root", containerID, "chown", "-R", user+":"+user, "storage", "bootstrap/cache"); err != nil {
+			if res, err := utils.Run(10*time.Second, "docker", "exec", "-u", "root", containerID, "chown", "-R", user+":"+user, "storage/framework", "storage/logs", "bootstrap/cache"); err != nil {
 				slog.Warn("Failed to fix permissions before command execution", "error", err, "stderr", res.Stderr)
 			}
 		}
@@ -599,24 +589,4 @@ func sanitizeDockerRunError(stderr string) string {
 		return "failed to start container: internal daemon execution error"
 	}
 	return "failed to start container: " + cleaned
-}
-
-// EnsureSQLiteFile ensures the SQLite database file exists inside the container with correct ownership.
-// Only touches the sqlite file itself — does NOT recursively chown/chmod /var/www/html/database
-// to preserve Laravel's migrations/ and seeders/ directories.
-func (s *DockerService) EnsureSQLiteFile(containerID string) error {
-	// Ensure the sqlite file exists (it's bind-mounted, but touch is idempotent)
-	if res, err := utils.Run(10*time.Second, "docker", "exec", "-u", "root", containerID, "touch", "/var/www/html/database/database.sqlite"); err != nil {
-		return fmt.Errorf("failed to touch sqlite file: %w (stderr: %s)", err, res.Stderr)
-	}
-
-	// Only chown/chmod the sqlite file, not the entire database directory
-	if res, err := utils.Run(10*time.Second, "docker", "exec", "-u", "root", containerID, "chown", "www-data:www-data", "/var/www/html/database/database.sqlite"); err != nil {
-		return fmt.Errorf("failed to chown sqlite file: %w (stderr: %s)", err, res.Stderr)
-	}
-	if res, err := utils.Run(10*time.Second, "docker", "exec", "-u", "root", containerID, "chmod", "664", "/var/www/html/database/database.sqlite"); err != nil {
-		return fmt.Errorf("failed to chmod sqlite file: %w (stderr: %s)", err, res.Stderr)
-	}
-
-	return nil
 }
