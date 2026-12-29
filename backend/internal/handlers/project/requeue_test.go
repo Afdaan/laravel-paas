@@ -40,7 +40,7 @@ func (hook adminRequeuePublishHook) DialHook(next redis.DialHook) redis.DialHook
 func extractJobFromCmd(cmd redis.Cmder) *infrastructure.DeploymentJob {
 	for _, arg := range cmd.Args() {
 		var job infrastructure.DeploymentJob
-		if err := json.Unmarshal([]byte(fmt.Sprint(arg)), &job); err == nil && job.JobID != "" {
+		if err := json.Unmarshal(fmt.Append(nil, arg), &job); err == nil && job.JobID != "" {
 			return &job
 		}
 	}

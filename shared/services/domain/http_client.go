@@ -99,6 +99,9 @@ func detectDefaultGateway() (string, error) {
 			return ip.String(), nil
 		}
 	}
+	if err := scanner.Err(); err != nil {
+		return "", err
+	}
 	return "", fmt.Errorf("default gateway not found")
 }
 
