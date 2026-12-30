@@ -38,6 +38,9 @@ func TestDuitkuSandboxRequests(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if !strings.Contains(string(body), "/return?a=1&b=2") || strings.HasSuffix(string(body), "\n") {
+				t.Fatal("POP v2 requires compact JSON with literal query separators")
+			}
 			var invoice map[string]any
 			if json.Unmarshal(body, &invoice) != nil || invoice["paymentAmount"] != 10000.0 ||
 				invoice["merchantOrderId"] != "topup-1" || invoice["email"] != "tester@example.org" ||

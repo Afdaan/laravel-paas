@@ -115,14 +115,17 @@ func (c *Client) CreateInvoice(ctx context.Context, orderID string, amount int64
 		return Invoice{}, ErrRejected
 	}
 
-	// POP v2 signs the digest of the exact compact JSON sent on the wire.
-	body, err := json.Marshal(map[string]any{
+	// POP v2 expects literal '&' in returnUrl and a compact body without Encode's newline.
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(map[string]any{
 		"expiryPeriod": ExpiryMinutes, "paymentAmount": amount, "merchantOrderId": orderID, "productDetails": "Runara top up",
 		"email": email, "callbackUrl": callbackURL, "returnUrl": returnURL,
-	})
-	if err != nil {
+	}); err != nil {
 		return Invoice{}, ErrRejected
 	}
+	body := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api-sandbox.duitku.com/api/merchant/createInvoice", bytes.NewReader(body))
 	if err != nil {
 		return Invoice{}, ErrRejected
