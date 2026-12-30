@@ -18,8 +18,6 @@ import (
 	"github.com/laravel-paas/backend/internal/services/billing/gateway"
 )
 
-const ExpiryMinutes = 60
-
 var ErrRejected = fmt.Errorf("%w: Duitku invoice rejected", gateway.ErrPaymentProvider)
 
 type Gateway interface {
@@ -76,7 +74,7 @@ func (c *Client) do(req *http.Request, result any) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		if req.URL.Path == "/api/merchant/createInvoice" {
+		if req.URL.Path == invoicePath {
 			switch resp.StatusCode {
 			case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusUnprocessableEntity:
 				return ErrRejected
@@ -90,16 +88,6 @@ func (c *Client) do(req *http.Request, result any) error {
 		return fmt.Errorf("%w: invalid Duitku response", gateway.ErrPaymentProvider)
 	}
 	return nil
-}
-
-func ValidPaymentURL(raw, reference string) bool {
-	u, err := url.Parse(raw)
-	if err != nil || len(raw) > 2048 || u.Scheme != "https" || u.Host != "app-sandbox.duitku.com" || u.User != nil ||
-		u.EscapedPath() != "/redirect_checkout" || u.Fragment != "" || !gateway.ValidOrderRef(reference) {
-		return false
-	}
-	query, err := url.ParseQuery(u.RawQuery)
-	return err == nil && len(query["reference"]) == 1 && query.Get("reference") == reference
 }
 
 func (c *Client) CreateInvoice(ctx context.Context, orderID string, amount int64, email, callbackURL, returnURL string) (Invoice, error) {
@@ -126,7 +114,7 @@ func (c *Client) CreateInvoice(ctx context.Context, orderID string, amount int64
 		return Invoice{}, ErrRejected
 	}
 	body := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api-sandbox.duitku.com/api/merchant/createInvoice", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, invoiceURL, bytes.NewReader(body))
 	if err != nil {
 		return Invoice{}, ErrRejected
 	}
@@ -156,7 +144,7 @@ func (c *Client) GetTransactionStatus(ctx context.Context, orderID string) (Stat
 	form := url.Values{
 		"merchantCode": {c.merchantCode}, "merchantOrderId": {orderID}, "signature": {c.signature(orderID)},
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://sandbox.duitku.com/webapi/api/merchant/transactionStatus", strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, statusURL, strings.NewReader(form.Encode()))
 	if err != nil {
 		return Status{}, gateway.ErrPaymentProvider
 	}

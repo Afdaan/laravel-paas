@@ -29,6 +29,15 @@ const (
 	duitkuOrigin   = "https://runara.example"
 )
 
+func TestCheckoutURL(t *testing.T) {
+	if got := CheckoutURL("D123ref"); got != duitkuCheckout || !ValidPaymentURL(got, "D123ref") {
+		t.Fatalf("unexpected recovered checkout URL %q", got)
+	}
+	if CheckoutURL("D123ref&reference=other") != "" {
+		t.Fatal("accepted invalid reference")
+	}
+}
+
 func TestDuitkuSandboxRequests(t *testing.T) {
 	c := NewClient("D123", "sandbox-test")
 	c.httpClient.Transport = duitkuTransport(func(r *http.Request) (int, string) {

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"time"
 
 	"github.com/laravel-paas/backend/internal/services/billing/duitku"
@@ -108,7 +107,7 @@ func (s *TopupService) checkDuitku(ctx context.Context, topup models.Topup, sour
 		if status == models.TopupStatusPending && topup.Status == models.TopupStatusPending {
 			// Expiry can win during the inquiry. Keep the reference for late settlement only.
 			updates["provider_payment_token"] = gorm.Expr("CASE WHEN status = ? THEN ? ELSE provider_payment_token END", models.TopupStatusPending, result.Reference)
-			updates["provider_payment_url"] = gorm.Expr("CASE WHEN status = ? THEN ? ELSE provider_payment_url END", models.TopupStatusPending, "https://app-sandbox.duitku.com/redirect_checkout?reference="+url.QueryEscape(result.Reference))
+			updates["provider_payment_url"] = gorm.Expr("CASE WHEN status = ? THEN ? ELSE provider_payment_url END", models.TopupStatusPending, duitku.CheckoutURL(result.Reference))
 			updates["provider_request_state"] = gorm.Expr("CASE WHEN status = ? THEN ? ELSE provider_request_state END", models.TopupStatusPending, providerRequestReady)
 		}
 		if err := db.Where("provider_request_state = ? OR status = ?", providerRequestCreating, models.TopupStatusExpired).Updates(updates).Error; err != nil {

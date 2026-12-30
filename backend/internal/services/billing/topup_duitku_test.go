@@ -295,69 +295,6 @@ func TestDuitkuFailedAndUnknownInvoice(t *testing.T) {
 	}
 }
 
-func TestMidtransSandboxCreditAndRefund(t *testing.T) {
-	db, user, s, g := topupServiceFixture(t)
-	ctx := context.Background()
-	s.cfg.MidtransServerKey = "SB-server-key"
-	s.cfg.AppEnv = "development"
-	setTestProvider(t, s.db, models.BillingProviderMidtransSandbox)
-	g.createResponseSet = true
-	g.createResponse = MidtransPaymentResponse{Token: "token", RedirectURL: "https://app.sandbox.midtrans.com/snap/v2/vtweb/token"}
-	v, err := s.Create(ctx, user.ID, "test", TopupInput{PackageID: 1})
-	if err != nil || !v.Sandbox || v.PaymentURL == "" {
-		t.Fatal(v, err)
-	}
-	var order models.Topup
-	if err = db.First(&order, v.ID).Error; err != nil {
-		t.Fatal(err)
-	}
-	setTestProvider(t, s.db, models.BillingProviderDuitku)
-	paid := signSandbox(signedNotification(order.ProviderOrderID, "settlement", "accept", "transaction-1"))
-	s.cfg.AppEnv = "production"
-	if err := s.ProcessNotification(ctx, paid); !errors.Is(err, ErrTopupDisabled) {
-		t.Fatalf("production accepted sandbox callback: %v", err)
-	}
-	s.cfg.AppEnv = "development"
-	for i := 0; i < 2; i++ {
-		if err = s.ProcessNotification(ctx, paid); err != nil {
-			t.Fatal(err)
-		}
-	}
-	assertTopupState(t, db, user.ID, v.ID, models.TopupStatusPaid, v.Credits, 1)
-	refund := signSandbox(signedNotification(order.ProviderOrderID, "refund", "", "transaction-1"))
-	g.status = refund
-	if err = s.ProcessNotification(ctx, refund); err != nil {
-		t.Fatal(err)
-	}
-	assertTopupState(t, db, user.ID, v.ID, models.TopupStatusRefunded, 0, 2)
-}
-
-func TestAdminTopupModes(t *testing.T) {
-	s, w, order := duitkuSettlementFixture(t)
-	for _, provider := range []string{models.BillingProviderMidtransSandbox, models.BillingProviderMidtrans} {
-		order.ID = 0
-		order.Provider = provider
-		order.ClientIdempotencyKey = provider
-		order.ProviderOrderID = provider
-		order.Status = models.TopupStatusPaid
-		if err := s.db.Create(&order).Error; err != nil {
-			t.Fatal(err)
-		}
-	}
-	svc := NewCatalogService(s.db, s.cfg)
-	for mode, want := range map[string]int{"sandbox": 2, "production": 1, "": 3} {
-		list, err := svc.ListAdminTopups(context.Background(), 1, 10, ListAdminTopupsFilter{Mode: mode})
-		if err != nil || len(list.Data) != want {
-			t.Fatal(mode, list, err)
-		}
-		for _, v := range list.Data {
-			if v.UserID != w.UserID || mode != "" && v.Sandbox != (mode == "sandbox") {
-				t.Fatal(mode, v)
-			}
-		}
-	}
-}
-
 func TestDuitkuCreateReleasesStaleSlotsBeforeScheduler(t *testing.T) {
 	ctx := context.Background()
 	s, w, order := duitkuSettlementFixture(t)

@@ -1149,3 +1149,29 @@ func TestCatalogServiceListUserInvoicesFilterBySearchAndStatus(t *testing.T) {
 		t.Fatalf("expected 0 results for non-matching 100-rune query, got %d", validRuneRes.Total)
 	}
 }
+
+func TestAdminTopupModes(t *testing.T) {
+	s, w, order := duitkuSettlementFixture(t)
+	for _, provider := range []string{models.BillingProviderMidtransSandbox, models.BillingProviderMidtrans} {
+		order.ID = 0
+		order.Provider = provider
+		order.ClientIdempotencyKey = provider
+		order.ProviderOrderID = provider
+		order.Status = models.TopupStatusPaid
+		if err := s.db.Create(&order).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc := NewCatalogService(s.db, s.cfg)
+	for mode, want := range map[string]int{"sandbox": 2, "production": 1, "": 3} {
+		list, err := svc.ListAdminTopups(context.Background(), 1, 10, ListAdminTopupsFilter{Mode: mode})
+		if err != nil || len(list.Data) != want {
+			t.Fatal(mode, list, err)
+		}
+		for _, v := range list.Data {
+			if v.UserID != w.UserID || mode != "" && v.Sandbox != (mode == "sandbox") {
+				t.Fatal(mode, v)
+			}
+		}
+	}
+}
