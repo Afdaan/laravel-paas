@@ -47,6 +47,7 @@ const loadBillingDialogs = () => import('@/components/billing/BillingDialogs')
 const DuePaymentConfirmationDialog = lazy(() => loadBillingDialogs().then((module) => ({ default: module.DuePaymentConfirmationDialog })))
 const InvoiceDialog = lazy(() => loadBillingDialogs().then((module) => ({ default: module.InvoiceDialog })))
 const PaymentDialog = lazy(() => loadBillingDialogs().then((module) => ({ default: module.PaymentDialog })))
+const PaymentSuccessDialog = lazy(() => loadBillingDialogs().then((module) => ({ default: module.PaymentSuccessDialog })))
 const ProfileRequiredDialog = lazy(() => loadBillingDialogs().then((module) => ({ default: module.ProfileRequiredDialog })))
 const RenewConfirmationDialog = lazy(() => loadBillingDialogs().then((module) => ({ default: module.RenewConfirmationDialog })))
 const TopupConfirmationDialog = lazy(() => loadBillingDialogs().then((module) => ({ default: module.TopupConfirmationDialog })))
@@ -65,6 +66,7 @@ export default function Billing() {
   const [savingProfile, setSavingProfile] = useState(false)
   const [isProfileSaved, setIsProfileSaved] = useState(false)
   const [activePaymentModal, setActivePaymentModal] = useState<TopupResponse | null>(null)
+  const [paidReturnResult, setPaidReturnResult] = useState<TopupResponse | null>(null)
   const [checkingPaymentStatus, setCheckingPaymentStatus] = useState(false)
 
   const { t, language, formatMoney } = useBillingFormatters()
@@ -287,7 +289,12 @@ export default function Billing() {
         const response = topupRef
           ? await billingAPI.reconcileTopupByRef(topupRef)
           : await billingAPI.reconcileTopup(topupID)
-        notifyTopupStatus(response.data, { forceDuitku: paymentReturn === 'duitku' })
+        // Show a single compact confirmation dialog on verified paid return (no duplicate toast).
+        if (response.data.status === 'paid') {
+          setPaidReturnResult(response.data)
+        } else {
+          notifyTopupStatus(response.data, { forceDuitku: paymentReturn === 'duitku' })
+        }
       } catch {
         toast.error(t('billing.paymentVerifyFailed'))
       } finally {
@@ -944,6 +951,12 @@ export default function Billing() {
             setActivePaymentModal={setActivePaymentModal}
             checkingPaymentStatus={checkingPaymentStatus}
             handleCheckStatusModal={() => handleCheckStatusModal(true)}
+          />
+        )}
+        {paidReturnResult && (
+          <PaymentSuccessDialog
+            paidReturnResult={paidReturnResult}
+            setPaidReturnResult={setPaidReturnResult}
           />
         )}
         {selectedInvoice && (

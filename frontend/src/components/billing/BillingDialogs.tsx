@@ -1,5 +1,5 @@
 import { useMemo, type Dispatch, type SetStateAction } from 'react'
-import { AlertTriangle, ArrowRight, Check, Copy, Database, ExternalLink, FolderGit2, Printer, ReceiptText, RefreshCw, ShieldCheck } from 'lucide-react'
+import { AlertTriangle, ArrowRight, Check, CheckCircle2, Copy, Database, ExternalLink, FolderGit2, Printer, ReceiptText, RefreshCw, ShieldCheck } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
 
 import { Badge } from '@/components/ui/badge'
@@ -280,6 +280,75 @@ export function TopupConfirmationDialog({
           )}
         </DialogContent>
       </Dialog>
+  )
+}
+
+export function PaymentSuccessDialog({
+  paidReturnResult,
+  setPaidReturnResult,
+}: {
+  paidReturnResult: TopupResponse | null
+  setPaidReturnResult: Dispatch<SetStateAction<TopupResponse | null>>
+}) {
+  const { t, formatCredits, formatMoney } = useBillingFormatters()
+  const isSandbox = Boolean(paidReturnResult?.sandbox)
+  const hasCredits = typeof paidReturnResult?.credits === 'number' && paidReturnResult.credits > 0
+  const hasAmount =
+    typeof paidReturnResult?.amount_minor === 'number' &&
+    paidReturnResult.amount_minor > 0 &&
+    Boolean(paidReturnResult?.currency)
+
+  return (
+    <Dialog open={paidReturnResult !== null} onOpenChange={(open) => !open && setPaidReturnResult(null)}>
+      <DialogContent showCloseButton={false} className="sm:max-w-[400px] border-border/70 bg-card text-foreground">
+        <DialogHeader>
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="size-4.5 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+            <DialogTitle className="text-base font-semibold tracking-tight">
+              {t('billing.paymentConfirmedTitle')}
+            </DialogTitle>
+            {isSandbox && (
+              <Badge
+                variant="outline"
+                className="border-amber-500/30 bg-amber-500/10 px-1.5 py-0 text-[10px] font-medium text-amber-600 dark:text-amber-400"
+              >
+                {t('billing.sandboxBadge')}
+              </Badge>
+            )}
+          </div>
+          <DialogDescription className="pt-1 text-xs leading-relaxed text-muted-foreground">
+            {isSandbox ? t('billing.paymentConfirmedSandboxDesc') : t('billing.paymentConfirmedLiveDesc')}
+          </DialogDescription>
+        </DialogHeader>
+
+        {paidReturnResult && (hasCredits || hasAmount) && (
+          <dl className="divide-y divide-border/50 rounded-lg border border-border/60 bg-muted/30 px-4 text-xs">
+            {hasCredits && (
+              <div className="flex items-center justify-between gap-4 py-2.5">
+                <dt className="text-muted-foreground">{t('billing.creditsAdded')}</dt>
+                <dd className="font-semibold tabular-nums text-foreground">
+                  +{formatCredits(paidReturnResult.credits)} {isSandbox ? t('billing.sandboxCreditsLabel') : t('billing.credits')}
+                </dd>
+              </div>
+            )}
+            {hasAmount && (
+              <div className="flex items-center justify-between gap-4 py-2.5">
+                <dt className="text-muted-foreground">{t('billing.amountPaid')}</dt>
+                <dd className="font-semibold tabular-nums text-foreground">
+                  {formatMoney(paidReturnResult.amount_minor, paidReturnResult.currency)}
+                </dd>
+              </div>
+            )}
+          </dl>
+        )}
+
+        <DialogFooter className="mt-2 sm:justify-end">
+          <Button size="sm" onClick={() => setPaidReturnResult(null)} className="text-xs font-medium">
+            {t('billing.done')}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   )
 }
 

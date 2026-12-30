@@ -104,6 +104,11 @@ vi.mock('@/lib/useTranslation', () => ({
         'billing.cancelTopup': 'Cancel',
         'billing.paymentSecurityNote': 'Payment security note',
         'billing.paymentSuccess': 'Payment confirmed! Your wallet has been credited.',
+        'billing.paymentConfirmedTitle': 'Top-up successful',
+        'billing.paymentConfirmedSandboxDesc': 'Simulated credits are for development only.',
+        'billing.paymentConfirmedLiveDesc': 'Credits have been added to your balance.',
+        'billing.creditsAdded': 'Credits added',
+        'billing.done': 'Done',
         'billing.paymentPending': 'Payment is still being processed.',
         'billing.paymentVerifyFailed': 'Failed to verify payment',
         'billing.paymentFailed': 'Payment failed or expired.',
@@ -316,9 +321,10 @@ describe('Billing page', () => {
     await waitFor(() => expect(billingAPI.overview).toHaveBeenCalledTimes(1))
     // Duitku params stripped while unrelated query params remain intact
     expect(window.location.search).toBe('?keep=1')
-    // Backend returned pending despite URL resultCode=00 — never trust URL status
+    // Backend returned pending despite URL resultCode=00 — never trust URL status or open success popup
     expect(infoSpy).toHaveBeenCalled()
     expect(successSpy).not.toHaveBeenCalled()
+    expect(screen.queryByText('Top-up successful')).not.toBeInTheDocument()
     infoSpy.mockRestore()
     successSpy.mockRestore()
   })
@@ -399,14 +405,21 @@ describe('Billing page', () => {
       expect(pendingRow).toHaveTextContent(/Deadline:.*WIB/)
       expect(pendingRow.querySelector('button')).toBeInTheDocument()
 
-      // Expired Duitku row hides Pay, shows deadline-passed hint, keeps Check Status
+      // Expired Duitku row hides Pay, keeps compact WIB deadline, puts helper on Check Status button
       expect(expiredDuitkuRow).toHaveTextContent(/Deadline:.*WIB/)
-      expect(expiredDuitkuRow).toHaveTextContent(/Checkout expired\. If you already paid, check status to confirm\./i)
-      expect(expiredDuitkuRow.querySelector('button[title="Check Status"]')).toBeInTheDocument()
+      const expiredCheckBtn = expiredDuitkuRow.querySelector('button[title^="Check Status"]') as HTMLButtonElement
+      expect(expiredCheckBtn).toBeInTheDocument()
+      expect(expiredCheckBtn).toHaveAttribute(
+        'title',
+        'Check Status. Checkout expired. If you already paid, check status to confirm.',
+      )
+      expect(expiredCheckBtn).toHaveAccessibleName(
+        /Check Status\. Checkout expired\. If you already paid, check status to confirm\./i,
+      )
 
       // Non-Duitku expired row stays unchanged (no WIB deadline, no Check Status)
       expect(expiredOtherRow).not.toHaveTextContent(/WIB/)
-      expect(expiredOtherRow.querySelector('button[title="Check Status"]')).not.toBeInTheDocument()
+      expect(expiredOtherRow.querySelector('button[title^="Check Status"]')).not.toBeInTheDocument()
 
       // Advance 2s and verify countdown ticks down instead of freezing on rerender
       await act(async () => {
@@ -421,13 +434,16 @@ describe('Billing page', () => {
       })
 
       expect(pendingRow).not.toHaveTextContent('Expires in')
-      expect(pendingRow).toHaveTextContent(/Checkout deadline passed\. If you already paid, check status to confirm\./i)
       expect(pendingRow.querySelectorAll('button')).toHaveLength(1)
-      expect(pendingRow.querySelector('button[title="Check Status"]')).toBeInTheDocument()
+      const checkBtn = pendingRow.querySelector('button[title^="Check Status"]') as HTMLButtonElement
+      expect(checkBtn).toBeInTheDocument()
+      expect(checkBtn).toHaveAttribute(
+        'title',
+        'Check Status. Checkout deadline passed. If you already paid, check status to confirm.',
+      )
       expect(assignMock).not.toHaveBeenCalled()
 
       // Late paid reconciliation works via Check Status
-      const checkBtn = pendingRow.querySelector('button[title="Check Status"]') as HTMLButtonElement
       await act(async () => fireEvent.click(checkBtn))
       await waitFor(() => expect(billingAPI.reconcileTopup).toHaveBeenCalledWith(301))
       expect(successSpy).toHaveBeenCalledWith(
@@ -1278,17 +1294,24 @@ describe('Billing page', () => {
     successSpy.mockRestore()
   })
 
-  it('reconciles a Duitku top-up after payment redirect using topup_ref and shows sandbox success only when backend confirms paid', async () => {
+  it('reconciles a Duitku top-up after payment redirect using topup_ref and shows a single dismissible success dialog without duplicate toast', async () => {
     const successSpy = vi.spyOn(toast, 'success')
     window.history.replaceState({}, '', '/billing?payment_return=duitku&topup_ref=topup-abcdef0123456789abcdef0123456789')
     ;(billingAPI.reconcileTopupByRef as ReturnType<typeof vi.fn>).mockResolvedValue({
-      data: { id: 42, status: 'paid', sandbox: true },
+      data: {
+        id: 42,
+        status: 'paid',
+        sandbox: true,
+        credits: 100,
+        amount_minor: 100000,
+        currency: 'IDR',
+      },
     })
     ;(billingAPI.overview as ReturnType<typeof vi.fn>).mockResolvedValue({ data: mockOverview })
     ;(billingAPI.catalog as ReturnType<typeof vi.fn>).mockResolvedValue({ data: mockCatalog })
     ;(billingAPI.status as ReturnType<typeof vi.fn>).mockResolvedValue({ data: [] })
 
-    render(<Billing />)
+    const { unmount } = render(<Billing />)
 
     await waitFor(() =>
       expect(billingAPI.reconcileTopupByRef).toHaveBeenCalledWith('topup-abcdef0123456789abcdef0123456789'),
@@ -1296,9 +1319,28 @@ describe('Billing page', () => {
     expect(billingAPI.reconcileTopupByRef).toHaveBeenCalledTimes(1)
     await waitFor(() => expect(billingAPI.overview).toHaveBeenCalledTimes(1))
     expect(window.location.search).toBe('')
-    expect(successSpy).toHaveBeenCalledWith(
-      'Sandbox payment confirmed. Simulated credits added to your wallet for development use only.',
-    )
+
+    expect(await screen.findByText('Top-up successful')).toBeInTheDocument()
+    const dialog = screen.getByRole('dialog')
+    expect(dialog).toHaveTextContent('Sandbox')
+    expect(dialog).toHaveTextContent('Simulated credits are for development only.')
+    expect(dialog).toHaveTextContent('+100 simulated credits')
+    expect(dialog).toHaveTextContent(/IDR\s*100[,.]000/)
+    expect(dialog.querySelector('[data-slot="dialog-close"]')).not.toBeInTheDocument()
+    expect(successSpy).not.toHaveBeenCalled()
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    })
+    await waitFor(() => expect(screen.queryByText('Top-up successful')).not.toBeInTheDocument())
+
+    // Simulated refresh after URL params were stripped must not re-reconcile or reopen dialog
+    unmount()
+    render(<Billing />)
+    await waitFor(() => expect(billingAPI.overview).toHaveBeenCalledTimes(2))
+    expect(billingAPI.reconcileTopupByRef).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText('Top-up successful')).not.toBeInTheDocument()
+
     successSpy.mockRestore()
   })
 
