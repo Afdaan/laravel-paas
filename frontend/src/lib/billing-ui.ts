@@ -46,6 +46,56 @@ export function createTopupIdempotencyKey(): string {
     .join('')
 }
 
+const TOPUP_IDEMPOTENCY_STORAGE_PREFIX = 'runara:topup-idem:v1'
+
+export function isReliableUserId(userId: unknown): userId is number {
+  return typeof userId === 'number' && Number.isSafeInteger(userId) && userId > 0
+}
+
+export function getPackageTopupStorageKey(
+  userId: number,
+  packageID: number,
+  mode: 'sandbox' | 'live',
+): string {
+  return `${TOPUP_IDEMPOTENCY_STORAGE_PREFIX}:u:${userId}:pkg:${packageID}:m:${mode}`
+}
+
+export function getCustomTopupStorageKey(
+  userId: number,
+  amount: number,
+  mode: 'sandbox' | 'live',
+): string {
+  return `${TOPUP_IDEMPOTENCY_STORAGE_PREFIX}:u:${userId}:amt:${amount}:m:${mode}`
+}
+
+export function readPersistedTopupKey(storageKey: string | null): string | null {
+  if (!storageKey || typeof window === 'undefined') return null
+  try {
+    const value = window.sessionStorage.getItem(storageKey)
+    return value && /^[a-zA-Z0-9_-]{16,128}$/.test(value) ? value : null
+  } catch {
+    return null
+  }
+}
+
+export function persistTopupKey(storageKey: string | null, key: string): void {
+  if (!storageKey || typeof window === 'undefined') return
+  try {
+    window.sessionStorage.setItem(storageKey, key)
+  } catch {
+    // Storage may be disabled or full; fall back to in-memory key only.
+  }
+}
+
+export function clearPersistedTopupKey(storageKey: string | null): void {
+  if (!storageKey || typeof window === 'undefined') return
+  try {
+    window.sessionStorage.removeItem(storageKey)
+  } catch {
+    // Ignore storage cleanup errors.
+  }
+}
+
 export function hasLowCreditBalance(balanceCredits: number, upcomingRequiredCredits: number): boolean {
   return upcomingRequiredCredits > 0 && balanceCredits < upcomingRequiredCredits
 }

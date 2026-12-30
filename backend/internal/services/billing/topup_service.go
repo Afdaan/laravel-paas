@@ -85,6 +85,8 @@ type TopupView struct {
 	Status       models.TopupStatus `json:"status"`
 	PaymentToken string             `json:"payment_token,omitempty"`
 	PaymentURL   string             `json:"payment_url,omitempty"`
+	ExpiresAt    *time.Time         `json:"expires_at,omitempty"`
+	ServerTime   *time.Time         `json:"server_time,omitempty"`
 }
 
 type TopupService struct {
@@ -192,7 +194,7 @@ func (s *TopupService) Create(ctx context.Context, userID uint, clientKey string
 		}
 
 		if provider == models.BillingProviderDuitku {
-			if err := expireUnconfirmed(tx.Where("wallet_id = ?", wallet.ID), time.Now()); err != nil {
+			if err := expireDuitkuCheckouts(tx, time.Now(), wallet.ID); err != nil {
 				return err
 			}
 		}
@@ -255,6 +257,11 @@ func (s *TopupService) Create(ctx context.Context, userID uint, clientKey string
 		if provider == models.BillingProviderDuitku && (topup.Currency != models.BillingCurrencyIDR || topup.Credits <= 0) {
 			return ErrInvalidTopupInput
 		}
+		if provider == models.BillingProviderDuitku {
+			topup.CreatedAt = time.Now().UTC()
+			deadline := topup.CreatedAt.Add(duitkuCheckoutTTL)
+			topup.ExpiresAt = &deadline
+		}
 		result := tx.Clauses(clause.OnConflict{
 			Columns:   []clause.Column{{Name: "wallet_id"}, {Name: "client_idempotency_key"}},
 			DoNothing: true,
@@ -301,7 +308,7 @@ func (s *TopupService) Reconcile(ctx context.Context, userID, topupID uint) (Top
 		return TopupView{}, fmt.Errorf("load topup for reconciliation: %w", err)
 	}
 
-	return s.reconcileTopupRecord(ctx, userID, topup)
+	return s.reconcileTopupRecord(ctx, userID, topup, "manual")
 }
 
 func (s *TopupService) ReconcileByProviderOrderID(ctx context.Context, userID uint, providerOrderID string) (TopupView, error) {
@@ -324,10 +331,10 @@ func (s *TopupService) ReconcileByProviderOrderID(ctx context.Context, userID ui
 		return TopupView{}, fmt.Errorf("load topup for reconciliation: %w", err)
 	}
 
-	return s.reconcileTopupRecord(ctx, userID, topup)
+	return s.reconcileTopupRecord(ctx, userID, topup, "return")
 }
 
-func (s *TopupService) reconcileTopupRecord(ctx context.Context, userID uint, topup models.Topup) (TopupView, error) {
+func (s *TopupService) reconcileTopupRecord(ctx context.Context, userID uint, topup models.Topup, source string) (TopupView, error) {
 	if topup.Provider == models.BillingProviderDuitku {
 		if !s.cfg.CanTopup(models.BillingProviderDuitku, userID) {
 			return TopupView{}, ErrTopupDisabled
@@ -335,7 +342,7 @@ func (s *TopupService) reconcileTopupRecord(ctx context.Context, userID uint, to
 		if isTerminalTopupStatus(topup.Status) && topup.Status != models.TopupStatusExpired {
 			return topupView(topup), nil
 		}
-		if err := s.checkDuitku(ctx, topup); err != nil {
+		if err := s.checkDuitku(ctx, topup, source, nil); err != nil {
 			return TopupView{}, err
 		}
 	} else if topup.Provider != s.midtransProvider() || !s.cfg.CanTopup(topup.Provider, userID) {

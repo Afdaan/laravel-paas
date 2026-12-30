@@ -289,6 +289,8 @@ export interface BillingOverview {
     sandbox?: boolean;
     payment_token?: string;
     payment_url?: string;
+    expires_at?: string;
+    server_time?: string;
     paid_at?: string;
     created_at: string;
   }>;
@@ -349,4 +351,6 @@ export interface TopupResponse {
   sandbox?: boolean;
   payment_token?: string;
   payment_url?: string;
+  expires_at?: string;
+  server_time?: string;
 }

@@ -1247,6 +1247,7 @@ type Topup struct {
 	Currency              string        `gorm:"size:3;not null" json:"currency"`
 	Credits               int64         `gorm:"not null" json:"credits"`
 	Status                TopupStatus   `gorm:"size:20;not null;default:pending" json:"status"`
+	ExpiresAt             *time.Time    `json:"expires_at,omitempty"`
 	PaidAt                *time.Time    `json:"paid_at,omitempty"`
 	CreatedAt             time.Time     `json:"created_at"`
 	UpdatedAt             time.Time     `json:"updated_at"`

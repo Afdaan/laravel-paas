@@ -261,6 +261,10 @@ func TestDuitkuWebhookRequiresSignedFormAndCreditsSandboxOnce(t *testing.T) {
 			t.Fatalf("wallet balance=%d", wallet.BalanceCredits)
 		}
 	}
+	var events []models.PaymentEvent
+	if err := db.Find(&events).Error; err != nil || len(events) != 1 || !strings.Contains(events[0].PayloadJSON, `"source":"callback"`) {
+		t.Fatalf("expected one callback event, got %d, err=%v", len(events), err)
+	}
 }
 
 func TestReconcileTopupByRefEndpoint(t *testing.T) {

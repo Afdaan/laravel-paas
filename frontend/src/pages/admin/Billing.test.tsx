@@ -70,6 +70,10 @@ const t = (key: string, data?: Record<string, unknown>) => {
     'billing.admin.productionMode': 'Production',
     'billing.admin.sandboxMode': 'Sandbox',
     'billing.admin.simulatedAmount': 'Simulated',
+    'billing.expiresIn': 'Expires in {{countdown}}',
+    'billing.deadlineWib': 'Deadline: {{deadline}}',
+    'billing.checkoutDeadlinePassed': 'Checkout deadline passed. If you already paid, check status to confirm.',
+    'billing.expiredCheckStatusHint': 'Checkout expired. If you already paid, check status to confirm.',
     'common.rowsPerPage': 'Rows per page',
     'common.first': 'First',
     'common.previous': 'Previous',
@@ -419,5 +423,73 @@ describe('AdminBilling sandbox topups separation and mode filter', () => {
         expect.objectContaining({ mode: undefined, page: 1 }),
       ),
     )
+  })
+
+  it('shows Duitku countdown and WIB deadline in admin topups without changing non-Duitku rows', async () => {
+    const serverBaseMs = Date.parse('2026-12-30T15:00:00Z')
+    vi.setSystemTime(serverBaseMs)
+    ;(billingAPI.adminTopups as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      data: {
+        page: 1,
+        limit: 10,
+        total: 3,
+        data: [
+          {
+            id: 501,
+            user_id: 1,
+            user_name: 'Duitku Pending',
+            user_email: 'dp@example.com',
+            credits: 100,
+            amount_minor: 100000,
+            currency: 'IDR',
+            status: 'pending',
+            sandbox: true,
+            expires_at: new Date(serverBaseMs + 125 * 1000).toISOString(),
+            server_time: new Date(serverBaseMs).toISOString(),
+            created_at: new Date(serverBaseMs - 60 * 1000).toISOString(),
+          },
+          {
+            id: 502,
+            user_id: 2,
+            user_name: 'Duitku Expired',
+            user_email: 'de@example.com',
+            credits: 100,
+            amount_minor: 100000,
+            currency: 'IDR',
+            status: 'expired',
+            sandbox: true,
+            expires_at: new Date(serverBaseMs - 60 * 1000).toISOString(),
+            server_time: new Date(serverBaseMs).toISOString(),
+            created_at: new Date(serverBaseMs - 3600 * 1000).toISOString(),
+          },
+          {
+            id: 503,
+            user_id: 3,
+            user_name: 'Other Gateway',
+            user_email: 'og@example.com',
+            credits: 100,
+            amount_minor: 100000,
+            currency: 'IDR',
+            status: 'pending',
+            sandbox: false,
+            created_at: new Date(serverBaseMs - 60 * 1000).toISOString(),
+          },
+        ],
+      },
+    })
+
+    render(<AdminBilling />)
+    await act(async () => fireEvent.click(screen.getByRole('tab', { name: /Topups/i })))
+
+    const pendingRow = (await screen.findByText('#TOP-501')).closest('tr') as HTMLElement
+    const expiredRow = screen.getByText('#TOP-502').closest('tr') as HTMLElement
+    const otherRow = screen.getByText('#TOP-503').closest('tr') as HTMLElement
+
+    expect(pendingRow).toHaveTextContent('Expires in 02:05')
+    expect(pendingRow).toHaveTextContent(/Deadline:.*WIB/)
+    expect(expiredRow).toHaveTextContent(/Deadline:.*WIB/)
+    expect(expiredRow).toHaveTextContent(/Checkout expired/i)
+    expect(otherRow).not.toHaveTextContent(/WIB/)
+    expect(otherRow).not.toHaveTextContent(/Expires in/)
   })
 })

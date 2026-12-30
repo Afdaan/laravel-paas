@@ -853,7 +853,7 @@ func TestCatalogServiceListUserTopupsIncludesPendingPaymentEvidenceAndSanitizesT
 		Credits:               100,
 		Currency:              "IDR",
 		Status:                models.TopupStatusPending,
-		CreatedAt:             now.Add(-time.Hour),
+		CreatedAt:             now.Add(-30 * time.Minute),
 	}
 	paidTime := now.Add(-30 * time.Minute)
 	paidTopup := models.Topup{

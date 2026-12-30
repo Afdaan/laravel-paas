@@ -19,10 +19,37 @@ func unconfirmedDuitku(db *gorm.DB) *gorm.DB {
 	return db.Model(&models.Topup{}).Where("provider = ? AND status = ? AND provider_request_state = ? AND provider_transaction_id IS NULL", models.BillingProviderDuitku, models.TopupStatusPending, providerRequestCreating)
 }
 
-// Release the pending slot only after POP expiry plus a network margin.
-// A late authenticated payment can still settle the original order.
-func expireUnconfirmed(db *gorm.DB, now time.Time) error {
-	return unconfirmedDuitku(db).Where("updated_at <= ?", now.Local().Add(-(duitku.ExpiryMinutes+5)*time.Minute)).Updates(map[string]any{"status": models.TopupStatusExpired, "provider_request_state": providerRequestTerminal}).Error
+const (
+	duitkuCheckoutTTL = duitku.ExpiryMinutes * time.Minute
+	duitkuGrace       = 5 * time.Minute
+)
+
+// Invoices created before expires_at was stored all used a 60-minute period.
+func checkoutTimes(t models.Topup, now time.Time) (deadline, serverTime *time.Time) {
+	if t.Provider != models.BillingProviderDuitku || (t.Status != models.TopupStatusPending && t.Status != models.TopupStatusExpired) {
+		return nil, nil
+	}
+	if t.ExpiresAt != nil {
+		return t.ExpiresAt, &now
+	}
+	legacy := t.CreatedAt.Add(time.Hour)
+	return &legacy, &now
+}
+
+// Expiry closes checkout only. No provider polling or terminal payment event:
+// a verified late payment may still credit the wallet once.
+func expireDuitkuCheckouts(db *gorm.DB, now time.Time, walletID uint) error {
+	// New deadlines are stored in UTC. Legacy rows used GORM's local creation time.
+	cutoff := now.UTC().Add(-duitkuGrace)
+	candidates := db.Model(&models.Topup{}).Select("id").
+		Where("provider = ? AND status = ?", models.BillingProviderDuitku, models.TopupStatusPending).
+		Where("expires_at <= ? OR (expires_at IS NULL AND created_at <= ?)", cutoff, cutoff.Add(-time.Hour).Local())
+	if walletID != 0 {
+		candidates = candidates.Where("wallet_id = ?", walletID)
+	}
+	// The conditional UPDATE serializes concurrent sweeps with settlement.
+	return db.Model(&models.Topup{}).Where("status = ? AND id IN (?)", models.TopupStatusPending, candidates.Order("id").Limit(100)).
+		Updates(map[string]any{"status": models.TopupStatusExpired, "provider_request_state": providerRequestTerminal}).Error
 }
 
 func (s *TopupService) ProcessDuitkuWebhook(ctx context.Context, body []byte) error {
@@ -40,7 +67,7 @@ func (s *TopupService) ProcessDuitkuWebhook(ctx context.Context, body []byte) er
 	if err != nil {
 		return err
 	}
-	err = s.settleDuitku(ctx, event.OrderID, event.Reference, event.Amount, status)
+	err = s.settleDuitku(ctx, event.OrderID, event.Reference, event.Amount, status, "callback")
 	if !errors.Is(err, ErrTopupRecoveryRequired) {
 		return err
 	}
@@ -49,14 +76,10 @@ func (s *TopupService) ProcessDuitkuWebhook(ctx context.Context, body []byte) er
 	if err := s.db.WithContext(ctx).Where("provider = ? AND provider_order_id = ?", models.BillingProviderDuitku, event.OrderID).First(&topup).Error; err != nil {
 		return err
 	}
-	if err := s.checkDuitku(ctx, topup); err != nil {
-		return err
-	}
-	// If status still lags behind the signed callback, use the now verified reference.
-	return s.settleDuitku(ctx, event.OrderID, event.Reference, event.Amount, status)
+	return s.checkDuitku(ctx, topup, "callback", &event)
 }
 
-func (s *TopupService) checkDuitku(ctx context.Context, topup models.Topup) error {
+func (s *TopupService) checkDuitku(ctx context.Context, topup models.Topup, source string, callback *duitku.Callback) error {
 	if s.duitkuGateway == nil {
 		return ErrTopupDisabled
 	}
@@ -71,28 +94,38 @@ func (s *TopupService) checkDuitku(ctx context.Context, topup models.Topup) erro
 	if err != nil {
 		return err
 	}
+	if callback != nil {
+		signed, err := callback.TopupStatus()
+		if err != nil || callback.Reference != result.Reference || (status != models.TopupStatusPending && status != signed) {
+			return ErrInvalidPaymentNotification
+		}
+		// The status endpoint can lag behind a signed callback for the same reference.
+		status = signed
+	}
 	if topup.ProviderTransactionID == nil {
+		db := s.db.WithContext(ctx).Model(&models.Topup{}).Where("id = ? AND provider_transaction_id IS NULL", topup.ID)
 		updates := map[string]any{"provider_transaction_id": result.Reference}
 		if status == models.TopupStatusPending && topup.Status == models.TopupStatusPending {
-			updates["provider_payment_token"] = result.Reference
-			updates["provider_payment_url"] = "https://app-sandbox.duitku.com/redirect_checkout?reference=" + url.QueryEscape(result.Reference)
-			updates["provider_request_state"] = providerRequestReady
+			// Expiry can win during the inquiry. Keep the reference for late settlement only.
+			updates["provider_payment_token"] = gorm.Expr("CASE WHEN status = ? THEN ? ELSE provider_payment_token END", models.TopupStatusPending, result.Reference)
+			updates["provider_payment_url"] = gorm.Expr("CASE WHEN status = ? THEN ? ELSE provider_payment_url END", models.TopupStatusPending, "https://app-sandbox.duitku.com/redirect_checkout?reference="+url.QueryEscape(result.Reference))
+			updates["provider_request_state"] = gorm.Expr("CASE WHEN status = ? THEN ? ELSE provider_request_state END", models.TopupStatusPending, providerRequestReady)
 		}
-		if err := s.db.WithContext(ctx).Model(&models.Topup{}).Where("id = ? AND provider_transaction_id IS NULL AND (provider_request_state = ? OR status = ?)", topup.ID, providerRequestCreating, models.TopupStatusExpired).Updates(updates).Error; err != nil {
+		if err := db.Where("provider_request_state = ? OR status = ?", providerRequestCreating, models.TopupStatusExpired).Updates(updates).Error; err != nil {
 			return err
 		}
 	}
-	return s.settleDuitku(ctx, result.OrderID, result.Reference, result.Amount, status)
+	return s.settleDuitku(ctx, result.OrderID, result.Reference, result.Amount, status, source)
 }
 
 // settleDuitku accepts only authenticated callback or server status results.
 // Only development accepts Duitku sandbox events, including after a gateway switch.
-func (s *TopupService) settleDuitku(ctx context.Context, orderID, reference string, amount int64, status models.TopupStatus) error {
+func (s *TopupService) settleDuitku(ctx context.Context, orderID, reference string, amount int64, status models.TopupStatus, source string) error {
 	if !gateway.ValidOrderRef(orderID) || len(orderID) > 50 || reference == "" || amount <= 0 {
 		return ErrInvalidPaymentNotification
 	}
 	switch status {
-	case models.TopupStatusPending, models.TopupStatusPaid, models.TopupStatusFailed, models.TopupStatusExpired:
+	case models.TopupStatusPending, models.TopupStatusPaid, models.TopupStatusFailed:
 	default:
 		return ErrInvalidPaymentNotification
 	}
@@ -134,12 +167,14 @@ func (s *TopupService) settleDuitku(ctx context.Context, orderID, reference stri
 		if status == models.TopupStatusPending || topup.Status == models.TopupStatusPaid || topup.Status == status {
 			return nil
 		}
-		if topup.Status != models.TopupStatusPending && !(topup.Status == models.TopupStatusExpired && status == models.TopupStatusPaid) {
+		// Local expiry is provisional. A confirmed cancellation is terminal,
+		// so a later contradictory success requires review rather than credit.
+		if topup.Status != models.TopupStatusPending && topup.Status != models.TopupStatusExpired {
 			return ErrInvalidPaymentNotification
 		}
 
 		now := time.Now().UTC()
-		payload, err := json.Marshal(map[string]any{"reference": reference, "amount": amount, "status": status})
+		payload, err := json.Marshal(map[string]any{"source": source, "reference": reference, "amount": amount, "status": status})
 		if err != nil {
 			return err
 		}

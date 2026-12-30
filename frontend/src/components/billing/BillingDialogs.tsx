@@ -354,7 +354,7 @@ export function PaymentDialog({
                 </p>
               </div>
 
-              {!activePaymentModal.sandbox && (
+              {!activePaymentModal.sandbox && !activePaymentModal.expires_at && (
                 <p className="text-xs text-muted-foreground" role="status" aria-live="polite">
                   {t('billing.autoCheckingStatus')}
                   <span className="waiting-ellipsis" aria-hidden="true">...</span>

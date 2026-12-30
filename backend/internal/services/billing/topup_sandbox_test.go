@@ -58,7 +58,7 @@ func TestAdminDisablesNewTopupsWithoutBlockingSettlement(t *testing.T) {
 	if view, err := catalog.GetWalletView(ctx, wallet.UserID); err != nil || view.TopupEnabled {
 		t.Fatalf("disabled wallet: %v %v", view.TopupEnabled, err)
 	}
-	if err := s.settleDuitku(ctx, order.ProviderOrderID, *order.ProviderTransactionID, order.AmountMinor, models.TopupStatusPaid); err != nil {
+	if err := s.settleDuitku(ctx, order.ProviderOrderID, *order.ProviderTransactionID, order.AmountMinor, models.TopupStatusPaid, "callback"); err != nil {
 		t.Fatal(err)
 	}
 	assertTopupState(t, s.db, wallet.UserID, order.ID, models.TopupStatusPaid, wallet.BalanceCredits+order.Credits, 1)
@@ -71,7 +71,7 @@ func TestAdminDisablesNewTopupsWithoutBlockingSettlement(t *testing.T) {
 func TestDuitkuSettlementSpendableAndIdempotent(t *testing.T) {
 	s, wallet, order := duitkuSettlementFixture(t)
 	for _, status := range []models.TopupStatus{models.TopupStatusPending, models.TopupStatusPaid, models.TopupStatusPaid, models.TopupStatusFailed, models.TopupStatusPending} {
-		if err := s.settleDuitku(context.Background(), order.ProviderOrderID, *order.ProviderTransactionID, order.AmountMinor, status); err != nil {
+		if err := s.settleDuitku(context.Background(), order.ProviderOrderID, *order.ProviderTransactionID, order.AmountMinor, status, "callback"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -104,7 +104,7 @@ func TestDuitkuSettlementRejectsMismatchAndRollsBack(t *testing.T) {
 	s, wallet, order := duitkuSettlementFixture(t)
 	ctx := context.Background()
 	settle := func() error {
-		return s.settleDuitku(ctx, order.ProviderOrderID, *order.ProviderTransactionID, order.AmountMinor, models.TopupStatusPaid)
+		return s.settleDuitku(ctx, order.ProviderOrderID, *order.ProviderTransactionID, order.AmountMinor, models.TopupStatusPaid, "callback")
 	}
 	for _, tc := range []struct {
 		ref    string
@@ -115,7 +115,7 @@ func TestDuitkuSettlementRejectsMismatchAndRollsBack(t *testing.T) {
 		{*order.ProviderTransactionID, order.AmountMinor + 1, models.TopupStatusPaid},
 		{*order.ProviderTransactionID, order.AmountMinor, models.TopupStatusRefunded},
 	} {
-		if err := s.settleDuitku(ctx, order.ProviderOrderID, tc.ref, tc.amount, tc.status); !errors.Is(err, ErrInvalidPaymentNotification) {
+		if err := s.settleDuitku(ctx, order.ProviderOrderID, tc.ref, tc.amount, tc.status, "callback"); !errors.Is(err, ErrInvalidPaymentNotification) {
 			t.Fatalf("mismatch %+v: %v", tc, err)
 		}
 	}
@@ -140,7 +140,7 @@ func TestDuitkuSettlementRejectsMismatchAndRollsBack(t *testing.T) {
 func TestDuitkuSettlementDoesNotReopenFailedOrder(t *testing.T) {
 	s, wallet, order := duitkuSettlementFixture(t)
 	settle := func(status models.TopupStatus) error {
-		return s.settleDuitku(context.Background(), order.ProviderOrderID, *order.ProviderTransactionID, order.AmountMinor, status)
+		return s.settleDuitku(context.Background(), order.ProviderOrderID, *order.ProviderTransactionID, order.AmountMinor, status, "callback")
 	}
 	if err := settle(models.TopupStatusFailed); err != nil {
 		t.Fatal(err)
@@ -169,6 +169,33 @@ func (g *sandboxCheckout) CreateInvoice(_ context.Context, order string, amount 
 }
 func (g *sandboxCheckout) GetTransactionStatus(context.Context, string) (duitku.Status, error) {
 	return g.status, nil
+}
+
+func TestDuitkuCallbackBeforeCreateRequiresMatchingStatus(t *testing.T) {
+	ctx := context.Background()
+	s, w, order := duitkuSettlementFixture(t)
+	if err := s.db.Model(&order).Updates(map[string]any{"provider_transaction_id": nil, "provider_request_state": providerRequestCreating}).Error; err != nil {
+		t.Fatal(err)
+	}
+	order.ProviderTransactionID = nil
+	g := &sandboxCheckout{status: duitku.Status{OrderID: order.ProviderOrderID, Amount: order.AmountMinor, Reference: "DNEW", StatusCode: "00"}}
+	s.duitkuGateway = g
+	callback := duitku.Callback{OrderID: order.ProviderOrderID, Amount: order.AmountMinor, Reference: "DOTHER", ResultCode: "00"}
+	check := func() error { return s.checkDuitku(ctx, order, "callback", &callback) }
+	if err := check(); !errors.Is(err, ErrInvalidPaymentNotification) {
+		t.Fatal("conflicting reference accepted", err)
+	}
+	callback.Reference = g.status.Reference
+	g.status.StatusCode = "02"
+	if err := check(); !errors.Is(err, ErrInvalidPaymentNotification) {
+		t.Fatal("conflicting status accepted", err)
+	}
+	assertTopupState(t, s.db, w.UserID, order.ID, models.TopupStatusPending, w.BalanceCredits, 0)
+	g.status.StatusCode = "01"
+	if err := check(); err != nil {
+		t.Fatal(err)
+	}
+	assertTopupState(t, s.db, w.UserID, order.ID, models.TopupStatusPaid, w.BalanceCredits+order.Credits, 1)
 }
 
 func TestDuitkuOrderIsolationAndRecovery(t *testing.T) {
@@ -329,4 +356,124 @@ func TestAdminTopupModes(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestDuitkuCreateReleasesStaleSlotsBeforeScheduler(t *testing.T) {
+	ctx := context.Background()
+	s, w, order := duitkuSettlementFixture(t)
+	g := &sandboxCheckout{}
+	s.duitkuGateway = g
+	input := TopupInput{AmountMinor: 10000}
+	for i := 1; i < MaxPendingTopupsPerWallet; i++ {
+		if _, err := s.Create(ctx, w.UserID, fmt.Sprint(i), input); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.db.Model(&order).Update("expires_at", time.Now().UTC().Add(-6*time.Minute)).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Create(ctx, w.UserID, "new", input); err != nil {
+		t.Fatal(err)
+	}
+	assertTopupState(t, s.db, w.UserID, order.ID, models.TopupStatusExpired, w.BalanceCredits, 0)
+	g.status = duitku.Status{OrderID: order.ProviderOrderID, Reference: *order.ProviderTransactionID, Amount: order.AmountMinor, StatusCode: "02"}
+	if view, err := s.Reconcile(ctx, w.UserID, order.ID); err != nil || view.Status != models.TopupStatusFailed {
+		t.Fatal(view, err)
+	}
+	if err := s.settleDuitku(ctx, order.ProviderOrderID, *order.ProviderTransactionID, order.AmountMinor, models.TopupStatusPaid, "callback"); !errors.Is(err, ErrInvalidPaymentNotification) {
+		t.Fatalf("paid after cancellation: %v", err)
+	}
+	assertTopupState(t, s.db, w.UserID, order.ID, models.TopupStatusFailed, w.BalanceCredits, 0)
+}
+
+func TestDuitkuDeadlineAndLateSettlement(t *testing.T) {
+	ctx := context.Background()
+	s, w, legacy := duitkuSettlementFixture(t)
+	g := &sandboxCheckout{}
+	s.duitkuGateway = g
+	var first models.Topup
+	for i := 1; i < MaxPendingTopupsPerWallet; i++ {
+		v, err := s.Create(ctx, w.UserID, fmt.Sprintf("slot-%d", i), TopupInput{AmountMinor: 10000})
+		if err != nil || v.ExpiresAt == nil || v.ServerTime == nil {
+			t.Fatal(v, err)
+		}
+		if i == 1 {
+			if err := s.db.First(&first, v.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, err := s.Create(ctx, w.UserID, "extra", TopupInput{AmountMinor: 10000}); !errors.Is(err, ErrTopupPendingLimitExceeded) {
+		t.Fatal(err)
+	}
+	if first.ExpiresAt == nil || !first.ExpiresAt.Equal(first.CreatedAt.Add(time.Hour)) {
+		t.Fatal("wrong deadline")
+	}
+	if err := s.db.Model(&first).UpdateColumn("updated_at", first.CreatedAt.Add(64*time.Minute)).Error; err != nil {
+		t.Fatal(err)
+	}
+	restarted := NewTopupService(s.db, s.wallets, s.cfg, nil, g)
+	for _, minute := range []int{59, 60, 64, 65} {
+		now := first.CreatedAt.Add(time.Duration(minute) * time.Minute)
+		if err := restarted.RecoverStaleTopups(ctx, now); err != nil {
+			t.Fatal(err)
+		}
+		var row models.Topup
+		if err := s.db.First(&row, first.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		view := topupViewAt(row, now)
+		if (view.PaymentURL != "") != (minute < 60) || (view.Status == models.TopupStatusExpired) != (minute >= 65) {
+			t.Fatalf("minute %d: %+v", minute, view)
+		}
+	}
+	if err := restarted.RecoverStaleTopups(ctx, first.CreatedAt.Add(66*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	var count int64
+	if err := s.db.Model(&models.Topup{}).Where("status = ?", models.TopupStatusExpired).Count(&count).Error; err != nil || count != MaxPendingTopupsPerWallet {
+		t.Fatalf("expired=%d err=%v", count, err)
+	}
+	if _, err := s.Create(ctx, w.UserID, "extra", TopupInput{AmountMinor: 10000}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := s.settleDuitku(ctx, legacy.ProviderOrderID, *legacy.ProviderTransactionID, legacy.AmountMinor, models.TopupStatusPaid, "callback"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := restarted.RecoverStaleTopups(ctx, time.Now().Add(2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	assertTopupState(t, s.db, w.UserID, legacy.ID, models.TopupStatusPaid, w.BalanceCredits+legacy.Credits, 1)
+}
+
+func TestDuitkuPendingRecoveryAfterExpiry(t *testing.T) {
+	s, w, order := duitkuSettlementFixture(t)
+	order.ProviderTransactionID = nil
+	order.ProviderRequestState = providerRequestCreating
+	if err := s.db.Save(&order).Error; err != nil {
+		t.Fatal(err)
+	}
+	// The sweep wins while the provider inquiry still holds a pending snapshot.
+	if err := expireDuitkuCheckouts(s.db, order.CreatedAt.Add(66*time.Minute), w.ID); err != nil {
+		t.Fatal(err)
+	}
+	g := &sandboxCheckout{status: duitku.Status{OrderID: order.ProviderOrderID, Reference: "DNEW", Amount: order.AmountMinor, StatusCode: "01"}}
+	s.duitkuGateway = g
+	ctx := context.Background()
+	if err := s.checkDuitku(ctx, order, "manual", nil); err != nil {
+		t.Fatal(err)
+	}
+	var row models.Topup
+	if err := s.db.First(&row, order.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if row.Status != models.TopupStatusExpired || row.ProviderRequestState != providerRequestTerminal || row.ProviderPaymentURL != "" || row.ProviderPaymentToken != "" {
+		t.Fatal("pending inquiry restored expired checkout")
+	}
+	if err := s.settleDuitku(ctx, order.ProviderOrderID, g.status.Reference, order.AmountMinor, models.TopupStatusPaid, "callback"); err != nil {
+		t.Fatal(err)
+	}
+	assertTopupState(t, s.db, w.UserID, order.ID, models.TopupStatusPaid, w.BalanceCredits+order.Credits, 1)
 }

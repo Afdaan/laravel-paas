@@ -22,6 +22,7 @@ import useAuthStore from '@/stores/authStore'
 import useTranslation from '@/lib/useTranslation'
 import { scrollIntoMain } from '@/lib/scrollIntoMain'
 import { StatusBadge } from '@/components/billing/StatusBadge'
+import { useTopupExpiryMap } from '@/components/billing/useTopupExpiry'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -68,7 +69,7 @@ type Page<T> = { data: T[]; page: number; limit: number; total: number }
 type Wallet = BillingUserIdentity & { balance_credits: number; updated_at: string }
 type InvoiceItem = { id: number; resource_type: string; resource_name: string; spec_name: string; description: string; credits: number }
 type Invoice = BillingUserIdentity & { id: number; total_credits: number; status: string; period_start: string; period_end: string; due_at?: string; paid_at?: string; created_at?: string; items?: InvoiceItem[] }
-type Topup = BillingUserIdentity & { id: number; credits: number; amount_minor: number; currency: string; status: string; sandbox?: boolean; created_at: string; paid_at?: string }
+type Topup = BillingUserIdentity & { id: number; credits: number; amount_minor: number; currency: string; status: string; sandbox?: boolean; payment_url?: string; expires_at?: string; server_time?: string; created_at: string; paid_at?: string }
 type TopupPackage = { id: number; credits: number; amount_minor: number; currency: string; sort_order: number }
 type SpecForm = {
   type: 'project' | 'database'
@@ -482,7 +483,8 @@ export default function AdminBilling() {
 
   const displayedWallets = wallets?.data ?? []
   const displayedInvoices = invoices?.data ?? []
-  const displayedTopups = topups?.data ?? []
+  const displayedTopups = useMemo(() => topups?.data ?? [], [topups])
+  const { getExpiryState: getAdminTopupExpiryState } = useTopupExpiryMap(displayedTopups, language)
 
   const walletPaging = serverPagination(
     walletPage,
@@ -1042,6 +1044,9 @@ export default function AdminBilling() {
 
                   {!loading && displayedTopups.map((topup) => {
                     const userDetails = getUserDetails(topup.user_id, topup.user_name, topup.user_email, topup.user_role)
+                    const expiry = topup.status === 'pending' || topup.status === 'expired'
+                      ? getAdminTopupExpiryState(topup)
+                      : null
                     return (
                       <TableRow key={topup.id} className="transition-colors hover:bg-muted/40">
                         <TableCell className="py-2 pl-4 font-mono text-[11px] font-semibold tabular-nums text-foreground">
@@ -1102,7 +1107,31 @@ export default function AdminBilling() {
                         </TableCell>
 
                         <TableCell className="py-2 text-[11px] tabular-nums text-muted-foreground">
-                          {formatDate(topup.paid_at || topup.created_at)}
+                          <div className="flex flex-col gap-0.5">
+                            <span>{formatDate(topup.paid_at || topup.created_at)}</span>
+                            {expiry && (
+                              <div className="flex flex-col gap-0.5 text-[10px] leading-snug">
+                                {topup.status === 'pending' && !expiry.isExpired && (
+                                  <span className="font-medium tabular-nums text-amber-600 dark:text-amber-400">
+                                    {t('billing.expiresIn', { countdown: expiry.countdown })}
+                                  </span>
+                                )}
+                                <span className="tabular-nums text-muted-foreground">
+                                  {t('billing.deadlineWib', { deadline: expiry.deadlineWib })}
+                                </span>
+                                {topup.status === 'pending' && expiry.isExpired && (
+                                  <span className="text-amber-700 dark:text-amber-300">
+                                    {t('billing.checkoutDeadlinePassed')}
+                                  </span>
+                                )}
+                                {topup.status === 'expired' && (
+                                  <span className="text-muted-foreground">
+                                    {t('billing.expiredCheckStatusHint')}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </div>
                         </TableCell>
 
                         <TableCell className="py-2 pr-4 text-right">

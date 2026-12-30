@@ -192,6 +192,8 @@ type TopupHistoryView struct {
 	Status       models.TopupStatus `json:"status"`
 	PaymentToken string             `json:"payment_token,omitempty"`
 	PaymentURL   string             `json:"payment_url,omitempty"`
+	ExpiresAt    *time.Time         `json:"expires_at,omitempty"`
+	ServerTime   *time.Time         `json:"server_time,omitempty"`
 	PaidAt       *time.Time         `json:"paid_at,omitempty"`
 	CreatedAt    time.Time          `json:"created_at"`
 }
@@ -1421,7 +1423,8 @@ func invoiceViewFromModel(invoice models.Invoice) InvoiceView {
 }
 
 func topupHistoryViewFromModel(topup models.Topup) TopupHistoryView {
-	return TopupHistoryView{
+	expires, now := checkoutTimes(topup, time.Now())
+	return TopupHistoryView{ExpiresAt: expires, ServerTime: now,
 		ID: topup.ID, Credits: topup.Credits, AmountMinor: topup.AmountMinor,
 		Currency: topup.Currency, Status: topup.Status, PaidAt: topup.PaidAt, CreatedAt: topup.CreatedAt,
 		Sandbox: models.SandboxProvider(topup.Provider),

@@ -349,6 +349,9 @@ func TestStaleSessionRecoversAccessToProtectedBillingRouteAfterReauth(t *testing
 	// Extract new session and CSRF tokens from cookies
 	var newSessionToken, newCSRFToken string
 	for _, cookie := range resp2.Cookies() {
+		if !cookie.Secure {
+			t.Fatalf("missing Secure on HTTPS development cookie %s", cookie.Name)
+		}
 		switch cookie.Name {
 		case "paas_session":
 			newSessionToken = cookie.Value

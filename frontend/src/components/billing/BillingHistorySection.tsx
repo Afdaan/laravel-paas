@@ -14,6 +14,7 @@ import { billingAPI } from '@/services/api'
 import type { BillingOverview } from '@/types'
 import { getInvoiceNumber } from './utils'
 import { useBillingFormatters } from './useBillingFormatters'
+import { useTopupExpiryMap } from './useTopupExpiry'
 import { StatusBadge } from './StatusBadge'
 
 type Invoice = BillingOverview['invoices'][number]
@@ -28,6 +29,7 @@ type BillingHistorySectionProps = {
   reconcileTopup: (topupID: number) => Promise<void>
   reconcilingTopupIDs?: Record<number, boolean>
   onPayPendingTopup?: (topup: TopupItem) => void
+  onTopupExpired?: () => void
 }
 
 export const BillingHistorySection = memo(function BillingHistorySection({
@@ -38,8 +40,9 @@ export const BillingHistorySection = memo(function BillingHistorySection({
   reconcileTopup,
   reconcilingTopupIDs,
   onPayPendingTopup,
+  onTopupExpired,
 }: BillingHistorySectionProps) {
-  const { t, formatCredits, formatDate, formatMoney, formatStatus, translateLedgerType } = useBillingFormatters()
+  const { t, language, formatCredits, formatDate, formatMoney, formatStatus, translateLedgerType } = useBillingFormatters()
   const [activeTab, setActiveTab] = useState('wallet_activity')
 
   const tRef = useRef(t)
@@ -265,6 +268,17 @@ export const BillingHistorySection = memo(function BillingHistorySection({
     }
     return []
   }, [serverTopups, overview, topupPage, topupLimit])
+
+  const { getExpiryState, isExpiredNow, forceSync } = useTopupExpiryMap(displayedTopups, language)
+
+  const handlePayTopupClick = useCallback((topup: TopupItem) => {
+    if (isExpiredNow(topup)) {
+      forceSync()
+      onTopupExpired?.()
+      return
+    }
+    onPayPendingTopup?.(topup)
+  }, [forceSync, isExpiredNow, onPayPendingTopup, onTopupExpired])
 
   const totalTopups = serverTopups?.total ?? (overview.status === 'success' ? overview.data.topups.length : 0)
   const topupPaging = serverPagination(
@@ -680,7 +694,23 @@ export const BillingHistorySection = memo(function BillingHistorySection({
                         <TableCell colSpan={5} className="text-center py-8 text-xs text-muted-foreground">{t('billing.noTopups')}</TableCell>
                       </TableRow>
                     )}
-                    {overview.status === 'success' && displayedTopups.map((topup) => (
+                    {overview.status === 'success' && displayedTopups.map((topup) => {
+                      const expiry = topup.status === 'pending' || topup.status === 'expired'
+                        ? getExpiryState(topup)
+                        : null
+                      const isCheckoutExpired = Boolean(expiry?.isExpired)
+                      const canShowPayButton =
+                        topup.status === 'pending' &&
+                        !isCheckoutExpired &&
+                        Boolean(onPayPendingTopup) &&
+                        (topup.sandbox || Boolean(expiry)
+                          ? Boolean(topup.payment_url)
+                          : Boolean(topup.payment_token || topup.payment_url))
+                      const canShowCheckStatus =
+                        topup.status === 'pending' ||
+                        (topup.status === 'expired' && Boolean(expiry))
+
+                      return (
                       <TableRow key={topup.id} className="h-11 border-b border-border/30 transition-colors last:border-0 hover:bg-muted/30">
                         <TableCell className="pl-4 font-mono text-[11px] font-medium tracking-[-0.01em] text-foreground/90">
                           <span className="inline-flex items-center gap-1.5">
@@ -713,40 +743,67 @@ export const BillingHistorySection = memo(function BillingHistorySection({
                           <StatusBadge status={topup.status} className="text-[11px]" />
                         </TableCell>
                         <TableCell className="pr-4 text-right text-[11px] tabular-nums text-muted-foreground">
-                          <div className="flex items-center justify-end gap-2">
-                            <span>{topup.paid_at ? t('billing.paidOn', { date: formatDate(topup.paid_at) }) : formatDate(topup.created_at)}</span>
-                            {topup.status === 'pending' && (
-                              <div className="flex items-center gap-1.5">
-                                {onPayPendingTopup && (topup.sandbox ? Boolean(topup.payment_url) : Boolean(topup.payment_token || topup.payment_url)) && (
-                                  <Button
-                                    size="sm"
-                                    onClick={() => onPayPendingTopup(topup)}
-                                    className="h-7 gap-1.5 px-2.5 text-[11px] font-medium"
-                                  >
-                                    <CreditCard className="size-3" aria-hidden="true" />
-                                    {t('billing.payNow')}
-                                  </Button>
+                          <div className="flex flex-col items-end gap-1">
+                            <div className="flex items-center justify-end gap-2">
+                              <span>{topup.paid_at ? t('billing.paidOn', { date: formatDate(topup.paid_at) }) : formatDate(topup.created_at)}</span>
+                              {(canShowPayButton || canShowCheckStatus) && (
+                                <div className="flex items-center gap-1.5">
+                                  {canShowPayButton && (
+                                    <Button
+                                      size="sm"
+                                      onClick={() => handlePayTopupClick(topup)}
+                                      className="h-7 gap-1.5 px-2.5 text-[11px] font-medium"
+                                    >
+                                      <CreditCard className="size-3" aria-hidden="true" />
+                                      {t('billing.payNow')}
+                                    </Button>
+                                  )}
+                                  {canShowCheckStatus && (
+                                    <Button
+                                      size="icon-sm"
+                                      variant="ghost"
+                                      onClick={() => void reconcileTopup(topup.id)}
+                                      disabled={Boolean(reconcilingTopupIDs?.[topup.id])}
+                                      className="text-muted-foreground hover:text-foreground"
+                                      title={t('billing.checkStatus')}
+                                    >
+                                      <RefreshCw
+                                        className={`size-3.5 ${reconcilingTopupIDs?.[topup.id] ? 'animate-spin' : ''}`}
+                                        aria-hidden="true"
+                                      />
+                                      <span className="sr-only">{t('billing.checkStatus')}</span>
+                                    </Button>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                            {expiry && (
+                              <div className="flex flex-col items-end gap-0.5 text-[10px] leading-snug">
+                                {topup.status === 'pending' && !expiry.isExpired && (
+                                  <span className="font-medium tabular-nums text-amber-600 dark:text-amber-400">
+                                    {t('billing.expiresIn', { countdown: expiry.countdown })}
+                                  </span>
                                 )}
-                                <Button
-                                  size="icon-sm"
-                                  variant="ghost"
-                                  onClick={() => void reconcileTopup(topup.id)}
-                                  disabled={Boolean(reconcilingTopupIDs?.[topup.id])}
-                                  className="text-muted-foreground hover:text-foreground"
-                                  title={t('billing.checkStatus')}
-                                >
-                                  <RefreshCw
-                                    className={`size-3.5 ${reconcilingTopupIDs?.[topup.id] ? 'animate-spin' : ''}`}
-                                    aria-hidden="true"
-                                  />
-                                  <span className="sr-only">{t('billing.checkStatus')}</span>
-                                </Button>
+                                <span className="tabular-nums text-muted-foreground">
+                                  {t('billing.deadlineWib', { deadline: expiry.deadlineWib })}
+                                </span>
+                                {topup.status === 'pending' && expiry.isExpired && (
+                                  <span className="max-w-56 text-right text-amber-700 dark:text-amber-300">
+                                    {t('billing.checkoutDeadlinePassed')}
+                                  </span>
+                                )}
+                                {topup.status === 'expired' && (
+                                  <span className="max-w-56 text-right text-muted-foreground">
+                                    {t('billing.expiredCheckStatusHint')}
+                                  </span>
+                                )}
                               </div>
                             )}
                           </div>
                         </TableCell>
                       </TableRow>
-                    ))}
+                      )
+                    })}
                   </TableBody>
                 </Table>
                 <TablePagination state={topupPaging} disabled={overview.status === 'loading' || loadingTopups} />

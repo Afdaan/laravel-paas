@@ -258,7 +258,7 @@ func (h *AuthHandler) setSessionCookies(c *fiber.Ctx, issued *services.IssuedSes
 	sessionName, adminName, csrfName := middleware.CookieNames(h.cfg)
 	expires := issued.Claims.ExpiresAt.Time
 	maxAge := int(time.Until(expires).Seconds())
-	secure := strings.EqualFold(h.cfg.AppEnv, "production")
+	secure := strings.EqualFold(h.cfg.AppEnv, "production") || strings.HasPrefix(strings.ToLower(h.cfg.FrontendURL), "https://")
 	for _, cookie := range []*fiber.Cookie{
 		{Name: sessionName, Value: issued.Token, Path: "/", MaxAge: maxAge, Expires: expires, HTTPOnly: true, Secure: secure, SameSite: "Strict"},
 		{Name: csrfName, Value: issued.CSRFToken, Path: "/", MaxAge: maxAge, Expires: expires, HTTPOnly: false, Secure: secure, SameSite: "Strict"},
@@ -277,7 +277,7 @@ func (h *AuthHandler) setSessionCookies(c *fiber.Ctx, issued *services.IssuedSes
 
 func (h *AuthHandler) clearSessionCookies(c *fiber.Ctx) {
 	sessionName, adminName, csrfName := middleware.CookieNames(h.cfg)
-	secure := strings.EqualFold(h.cfg.AppEnv, "production")
+	secure := strings.EqualFold(h.cfg.AppEnv, "production") || strings.HasPrefix(strings.ToLower(h.cfg.FrontendURL), "https://")
 	for _, name := range []string{sessionName, adminName, csrfName} {
 		c.Cookie(&fiber.Cookie{Name: name, Value: "", Path: "/", MaxAge: -1, HTTPOnly: name != csrfName, Secure: secure, SameSite: "Strict"})
 	}

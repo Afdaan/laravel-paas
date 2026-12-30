@@ -43,7 +43,7 @@ func (s *TopupService) RecoverStaleTopups(ctx context.Context, now time.Time) er
 		return err
 	}
 	if s.cfg.DuitkuReady() {
-		if err := expireUnconfirmed(s.db.WithContext(ctx), now); err != nil {
+		if err := expireDuitkuCheckouts(s.db.WithContext(ctx), now, 0); err != nil {
 			return err
 		}
 	}
@@ -239,6 +239,9 @@ func (s *TopupService) claimPaymentRequest(ctx context.Context, topup *models.To
 		}
 		switch topup.ProviderRequestState {
 		case providerRequestPending:
+			if expires, now := checkoutTimes(*topup, time.Now()); expires != nil && !now.Before(*expires) {
+				return nil
+			}
 			if err := tx.Model(topup).Update("provider_request_state", providerRequestCreating).Error; err != nil {
 				return fmt.Errorf("mark payment request creating: %w", err)
 			}
@@ -413,6 +416,10 @@ func generateTopupProviderOrderID() (string, error) {
 }
 
 func topupView(topup models.Topup) TopupView {
+	return topupViewAt(topup, time.Now())
+}
+
+func topupViewAt(topup models.Topup, now time.Time) TopupView {
 	view := TopupView{
 		Sandbox:     models.SandboxProvider(topup.Provider),
 		ID:          topup.ID,
@@ -420,6 +427,10 @@ func topupView(topup models.Topup) TopupView {
 		AmountMinor: topup.AmountMinor,
 		Currency:    topup.Currency,
 		Status:      topup.Status,
+	}
+	view.ExpiresAt, view.ServerTime = checkoutTimes(topup, now)
+	if view.ExpiresAt != nil && !now.Before(*view.ExpiresAt) {
+		return view
 	}
 	if topup.Status == models.TopupStatusPending && (topup.Provider == models.BillingProviderMidtrans || topup.Provider == models.BillingProviderMidtransSandbox) {
 		view.PaymentToken = topup.ProviderPaymentToken

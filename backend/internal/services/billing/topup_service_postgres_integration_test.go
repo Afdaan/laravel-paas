@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/laravel-paas/backend/internal/services/billing/duitku"
 	"github.com/laravel-paas/shared/config"
 	"github.com/laravel-paas/shared/models"
 )
@@ -1305,8 +1306,13 @@ func TestDuitkuPostgresConcurrentSandboxSettlement(t *testing.T) {
 	if err := db.Create(&order).Error; err != nil {
 		t.Fatal(err)
 	}
-	settle := func() error { return service.settleDuitku(ctx, orderID, ref, 10000, models.TopupStatusPaid) }
-	for _, err := range runConcurrentCalls(t, []func() error{settle, settle, settle, settle}) {
+	settle := func() error {
+		return service.settleDuitku(ctx, orderID, ref, 10000, models.TopupStatusPaid, "callback")
+	}
+	service.duitkuGateway = &sandboxCheckout{status: duitku.Status{OrderID: orderID, Reference: ref, Amount: order.AmountMinor, StatusCode: "00"}}
+	reconcile := func() error { _, err := service.Reconcile(ctx, user.ID, order.ID); return err }
+	expire := func() error { return service.RecoverStaleTopups(ctx, time.Now().Add(66*time.Minute)) }
+	for _, err := range runConcurrentCalls(t, []func() error{settle, expire, settle, expire, reconcile}) {
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1318,6 +1324,7 @@ func TestDuitkuPostgresConcurrentSandboxSettlement(t *testing.T) {
 	if after.BalanceCredits != wallet.BalanceCredits+10 {
 		t.Fatalf("unexpected balances: %+v", after)
 	}
+	assertTopupState(t, db, user.ID, order.ID, models.TopupStatusPaid, wallet.BalanceCredits+10, 1)
 }
 
 func TestMidtransPostgresSandboxSettlement(t *testing.T) {
