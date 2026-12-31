@@ -23,16 +23,20 @@ const (
 	duitkuGrace       = 5 * time.Minute
 )
 
-// Invoices created before expires_at was stored all used a 60-minute period.
-func checkoutTimes(t models.Topup, now time.Time) (deadline, serverTime *time.Time) {
+func duitkuDeadline(t models.Topup) time.Time {
+	if t.ExpiresAt != nil {
+		return *t.ExpiresAt
+	}
+	// Invoices created before expires_at was stored all used a 60-minute period.
+	return t.CreatedAt.Add(time.Hour)
+}
+
+func checkoutTimes(t models.Topup, now time.Time) (*time.Time, *time.Time) {
 	if t.Provider != models.BillingProviderDuitku || (t.Status != models.TopupStatusPending && t.Status != models.TopupStatusExpired) {
 		return nil, nil
 	}
-	if t.ExpiresAt != nil {
-		return t.ExpiresAt, &now
-	}
-	legacy := t.CreatedAt.Add(time.Hour)
-	return &legacy, &now
+	deadline := duitkuDeadline(t)
+	return &deadline, &now
 }
 
 // Expiry closes checkout only. No provider polling or terminal payment event:
@@ -166,8 +170,7 @@ func (s *TopupService) settleDuitku(ctx context.Context, orderID, reference stri
 		if status == models.TopupStatusPending || topup.Status == models.TopupStatusPaid || topup.Status == status {
 			return nil
 		}
-		// Local expiry is provisional. A confirmed cancellation is terminal,
-		// so a later contradictory success requires review rather than credit.
+		// A failure recorded before the deadline remains terminal.
 		if topup.Status != models.TopupStatusPending && topup.Status != models.TopupStatusExpired {
 			return ErrInvalidPaymentNotification
 		}
@@ -180,6 +183,21 @@ func (s *TopupService) settleDuitku(ctx context.Context, orderID, reference stri
 		event := models.PaymentEvent{
 			Provider: topup.Provider, ProviderOrderID: orderID, EventKey: topup.Provider + ":" + orderID,
 			PayloadJSON: string(payload), ProcessedAt: &now,
+		}
+		if status == models.TopupStatusFailed {
+			deadline := duitkuDeadline(topup)
+			if topup.Status == models.TopupStatusExpired || !now.Before(deadline) {
+				// A post-deadline failure can mean timeout. Audit it once without
+				// consuming the settlement key reserved for a verified late payment.
+				event.EventKey += ":timeout"
+				if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "event_key"}}, DoNothing: true}).Create(&event).Error; err != nil {
+					return fmt.Errorf("record Duitku timeout: %w", err)
+				}
+				if topup.Status == models.TopupStatusExpired || now.Before(deadline.Add(duitkuGrace)) {
+					return nil
+				}
+				return tx.Model(&topup).Updates(map[string]any{"status": models.TopupStatusExpired, "provider_request_state": providerRequestTerminal}).Error
+			}
 		}
 		if err := tx.Create(&event).Error; err != nil {
 			return fmt.Errorf("record sandbox settlement: %w", err)
