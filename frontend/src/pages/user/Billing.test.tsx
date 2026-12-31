@@ -400,10 +400,14 @@ describe('Billing page', () => {
       const expiredDuitkuRow = screen.getByText('#topup-302').closest('tr') as HTMLElement
       const expiredOtherRow = screen.getByText('#topup-303').closest('tr') as HTMLElement
 
-      // Countdown reflects 00:05 from server_time (not expired despite client clock being +10m ahead)
-      expect(pendingRow).toHaveTextContent('Expires in 00:05')
-      expect(pendingRow).toHaveTextContent(/Deadline:.*WIB/)
-      expect(pendingRow.querySelector('button')).toBeInTheDocument()
+      // Countdown renders inside Status cell (col 3), deadline inside Date cell (col 4), Pay/Check Status in Actions cell (col 5)
+      const pendingCells = pendingRow.querySelectorAll('td')
+      expect(pendingCells).toHaveLength(6)
+      expect(pendingCells[3]).toHaveTextContent('Expires in 00:05')
+      expect(pendingCells[4]).toHaveTextContent(/Deadline:.*WIB/)
+      expect(pendingCells[4].querySelector('button')).not.toBeInTheDocument()
+      expect(pendingCells[5].querySelectorAll('button')).toHaveLength(2)
+      expect(screen.getByRole('columnheader', { name: 'Actions' })).toBeInTheDocument()
 
       // Expired Duitku row hides Pay, keeps compact WIB deadline, puts helper on Check Status button
       expect(expiredDuitkuRow).toHaveTextContent(/Deadline:.*WIB/)
@@ -905,6 +909,33 @@ describe('Billing page', () => {
         value: originalLocation,
       })
     }
+  })
+
+  it('omits top-up Actions column when no displayed rows have actions', async () => {
+    const paidTopup = {
+      id: 305,
+      credits: 100,
+      amount_minor: 100000,
+      currency: 'IDR',
+      status: 'paid',
+      sandbox: true,
+      paid_at: '2026-12-30T15:05:00Z',
+      created_at: '2026-12-30T15:00:00Z',
+    }
+    ;(billingAPI.overview as ReturnType<typeof vi.fn>).mockResolvedValue({
+      data: { ...mockOverview, wallet: { ...mockOverview.wallet, sandbox: true }, topups: [paidTopup] },
+    })
+    ;(billingAPI.topups as ReturnType<typeof vi.fn>).mockResolvedValue({
+      data: { data: [paidTopup], total: 1 },
+    })
+    ;(billingAPI.catalog as ReturnType<typeof vi.fn>).mockResolvedValue({ data: mockCatalog })
+    ;(billingAPI.status as ReturnType<typeof vi.fn>).mockResolvedValue({ data: [] })
+
+    render(<Billing />)
+    fireEvent.click(await screen.findByRole('tab', { name: /Top-ups/i }))
+    const row = (await screen.findByText('#topup-305')).closest('tr') as HTMLElement
+    expect(row.querySelectorAll('td')).toHaveLength(5)
+    expect(screen.queryByRole('columnheader', { name: 'Actions' })).not.toBeInTheDocument()
   })
 
   it('uses unified spendable wallet balance in development sandbox mode without separate sandbox balance card', async () => {
