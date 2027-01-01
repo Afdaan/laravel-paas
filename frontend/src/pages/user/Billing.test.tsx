@@ -146,6 +146,7 @@ vi.mock('@/lib/useTranslation', () => ({
         'billing.expiresIn': 'Expires in {{countdown}}',
         'billing.deadlineWib': 'Deadline: {{deadline}}',
         'billing.checkoutDeadlinePassed': 'Checkout deadline passed. If you already paid, check status to confirm.',
+        'billing.expiredCheckoutNotice': 'Checkout expired.',
         'billing.expiredCheckStatusHint': 'Checkout expired. If you already paid, check status to confirm.',
         'billing.historyDescription': 'Complete transaction ledger.',
         'billing.transactionType': 'Transaction Type',
@@ -409,17 +410,10 @@ describe('Billing page', () => {
       expect(pendingCells[5].querySelectorAll('button')).toHaveLength(2)
       expect(screen.getByRole('columnheader', { name: 'Actions' })).toBeInTheDocument()
 
-      // Expired Duitku row hides Pay, keeps compact WIB deadline, puts helper on Check Status button
+      // Expired Duitku row hides Pay and Check Status while preserving Expired badge and compact WIB deadline
+      expect(expiredDuitkuRow).toHaveTextContent(/expired/i)
       expect(expiredDuitkuRow).toHaveTextContent(/Deadline:.*WIB/)
-      const expiredCheckBtn = expiredDuitkuRow.querySelector('button[title^="Check Status"]') as HTMLButtonElement
-      expect(expiredCheckBtn).toBeInTheDocument()
-      expect(expiredCheckBtn).toHaveAttribute(
-        'title',
-        'Check Status. Checkout expired. If you already paid, check status to confirm.',
-      )
-      expect(expiredCheckBtn).toHaveAccessibleName(
-        /Check Status\. Checkout expired\. If you already paid, check status to confirm\./i,
-      )
+      expect(expiredDuitkuRow.querySelector('button')).not.toBeInTheDocument()
 
       // Non-Duitku expired row stays unchanged (no WIB deadline, no Check Status)
       expect(expiredOtherRow).not.toHaveTextContent(/WIB/)
@@ -680,7 +674,7 @@ describe('Billing page', () => {
       render(<Billing />)
 
       await waitFor(() => expect(billingAPI.reconcileTopupByRef).toHaveBeenCalledWith('topup-exp-1'))
-      expect(infoSpy).toHaveBeenCalledWith('Checkout expired. If you already paid, check status to confirm.')
+      expect(infoSpy).toHaveBeenCalledWith('Checkout expired.')
       expect(errorSpy).not.toHaveBeenCalledWith('Payment failed or expired.')
 
       // 2. Manual reconcile returning pending past deadline -> info checkoutDeadlinePassed
@@ -701,7 +695,7 @@ describe('Billing page', () => {
       await waitFor(() => expect(billingAPI.reconcileTopup).toHaveBeenCalledWith(602))
       expect(infoSpy).toHaveBeenCalledWith('Checkout deadline passed. If you already paid, check status to confirm.')
 
-      // 3. Manual reconcile returning Duitku expired -> info expiredCheckStatusHint (not error)
+      // 3. Manual reconcile returning Duitku expired -> info expiredCheckoutNotice (not error, no removed Check Status instruction)
       ;(billingAPI.reconcileTopup as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
         data: {
           id: 602,
@@ -716,10 +710,10 @@ describe('Billing page', () => {
         fireEvent.click(checkBtn)
       })
       await waitFor(() => expect(billingAPI.reconcileTopup).toHaveBeenCalledTimes(2))
-      expect(infoSpy).toHaveBeenCalledWith('Checkout expired. If you already paid, check status to confirm.')
+      expect(infoSpy).toHaveBeenCalledWith('Checkout expired.')
       expect(errorSpy).not.toHaveBeenCalledWith('Payment failed or expired.')
 
-      // 4. createTopup returning Duitku expired -> info expiredCheckStatusHint (not error)
+      // 4. createTopup returning Duitku expired -> info expiredCheckoutNotice (not error, no removed Check Status instruction)
       ;(billingAPI.createTopup as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
         data: {
           id: 603,
@@ -736,7 +730,7 @@ describe('Billing page', () => {
         fireEvent.click(proceedBtn)
       })
       await waitFor(() => expect(billingAPI.createTopup).toHaveBeenCalledTimes(1))
-      expect(infoSpy).toHaveBeenCalledWith('Checkout expired. If you already paid, check status to confirm.')
+      expect(infoSpy).toHaveBeenCalledWith('Checkout expired.')
       expect(errorSpy).not.toHaveBeenCalledWith('Payment failed or expired.')
     } finally {
       infoSpy.mockRestore()
@@ -911,7 +905,7 @@ describe('Billing page', () => {
     }
   })
 
-  it('omits top-up Actions column when no displayed rows have actions', async () => {
+  it('omits top-up Actions column when displayed rows are only paid or expired', async () => {
     const paidTopup = {
       id: 305,
       credits: 100,
@@ -922,19 +916,39 @@ describe('Billing page', () => {
       paid_at: '2026-12-30T15:05:00Z',
       created_at: '2026-12-30T15:00:00Z',
     }
+    const expiredDuitkuTopup = {
+      id: 306,
+      credits: 10,
+      amount_minor: 10000,
+      currency: 'IDR',
+      status: 'expired',
+      sandbox: true,
+      expires_at: '2026-12-31T06:18:00Z',
+      server_time: '2026-12-31T06:20:00Z',
+      created_at: '2026-12-31T05:18:00Z',
+    }
     ;(billingAPI.overview as ReturnType<typeof vi.fn>).mockResolvedValue({
-      data: { ...mockOverview, wallet: { ...mockOverview.wallet, sandbox: true }, topups: [paidTopup] },
+      data: {
+        ...mockOverview,
+        wallet: { ...mockOverview.wallet, sandbox: true },
+        topups: [paidTopup, expiredDuitkuTopup],
+      },
     })
     ;(billingAPI.topups as ReturnType<typeof vi.fn>).mockResolvedValue({
-      data: { data: [paidTopup], total: 1 },
+      data: { data: [paidTopup, expiredDuitkuTopup], total: 2 },
     })
     ;(billingAPI.catalog as ReturnType<typeof vi.fn>).mockResolvedValue({ data: mockCatalog })
     ;(billingAPI.status as ReturnType<typeof vi.fn>).mockResolvedValue({ data: [] })
 
     render(<Billing />)
     fireEvent.click(await screen.findByRole('tab', { name: /Top-ups/i }))
-    const row = (await screen.findByText('#topup-305')).closest('tr') as HTMLElement
-    expect(row.querySelectorAll('td')).toHaveLength(5)
+    const paidRow = (await screen.findByText('#topup-305')).closest('tr') as HTMLElement
+    const expiredRow = screen.getByText('#topup-306').closest('tr') as HTMLElement
+    expect(paidRow.querySelectorAll('td')).toHaveLength(5)
+    expect(expiredRow.querySelectorAll('td')).toHaveLength(5)
+    expect(expiredRow).toHaveTextContent(/expired/i)
+    expect(expiredRow).toHaveTextContent(/Deadline:.*WIB/)
+    expect(expiredRow.querySelector('button')).not.toBeInTheDocument()
     expect(screen.queryByRole('columnheader', { name: 'Actions' })).not.toBeInTheDocument()
   })
 

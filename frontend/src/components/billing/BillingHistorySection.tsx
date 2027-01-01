@@ -294,15 +294,11 @@ export const BillingHistorySection = memo(function BillingHistorySection({
           (topup.sandbox || Boolean(expiry)
             ? Boolean(topup.payment_url)
             : Boolean(topup.payment_token || topup.payment_url))
-        const canShowCheckStatus =
-          topup.status === 'pending' ||
-          (topup.status === 'expired' && Boolean(expiry))
+        const canShowCheckStatus = topup.status === 'pending'
         const checkStatusHint =
           topup.status === 'pending' && expiry?.isExpired
             ? `${t('billing.checkStatus')}. ${t('billing.checkoutDeadlinePassed')}`
-            : topup.status === 'expired' && expiry
-              ? `${t('billing.checkStatus')}. ${t('billing.expiredCheckStatusHint')}`
-              : t('billing.checkStatus')
+            : t('billing.checkStatus')
         return { topup, expiry, canShowPayButton, canShowCheckStatus, checkStatusHint }
       })
     : []

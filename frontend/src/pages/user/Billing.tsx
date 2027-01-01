@@ -83,8 +83,8 @@ export default function Billing() {
       if (data.status === 'paid') {
         toast.success(isSandbox ? t('billing.sandboxPaymentSuccess') : t('billing.paymentSuccess'))
       } else if (data.status === 'expired' && isDuitku) {
-        // Local checkout expiry is not a provider failure; late payments can still settle.
-        toast.info(t('billing.expiredCheckStatusHint'))
+        // Local checkout expiry is not a provider failure.
+        toast.info(t('billing.expiredCheckoutNotice'))
       } else if (data.status === 'failed' || data.status === 'expired') {
         toast.error(t('billing.paymentFailed'))
       } else if (data.status === 'pending') {
