@@ -41,7 +41,8 @@ func TestStorageDocker(t *testing.T) {
 				args := []string{"run", "--rm", "--pull=never", "--network=none", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--entrypoint=sh", "-v", path + ":/uploads"}
 				check := `test "$(id -u)" != 0; cd /uploads/public; echo ok > first; mv first second; test "$(cat second)" = ok; rm second`
 				if tc.database == "sqlite" {
-					args = append(args, "--user", "www-data", "-v", filepath.Join(path, "sqlite/database.sqlite")+":/var/www/html/database/database.sqlite")
+					args = append(args, "--user", "www-data")
+					args = append(args, projectStorageArgs(path, tc.database)...)
 					check += `; php -r '$db=new PDO("sqlite:/var/www/html/database/database.sqlite"); $db->exec("create table if not exists checks (n integer)"); $db->exec("insert into checks values (1)");'`
 				}
 				if i == 0 {

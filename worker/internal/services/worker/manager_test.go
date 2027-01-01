@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -41,6 +42,10 @@ func TestBuildWorkerRunArgsIncludesProvisioningEnv(t *testing.T) {
 
 	args := buildWorkerRunArgs(cfg, 2, "v1.2.3", "paas-worker-s2-v1-2-3")
 
+	if !slices.Contains(args, cfg.HostDataPath+":/app/storage/data") {
+		t.Fatal("worker must prepare SQLite files on the host data volume")
+	}
+
 	argMap := make(map[string]string)
 	for i := 0; i < len(args); i++ {
 		if args[i] == "-e" && i+1 < len(args) {
@@ -53,6 +58,7 @@ func TestBuildWorkerRunArgsIncludesProvisioningEnv(t *testing.T) {
 	}
 
 	requiredChecks := map[string]string{
+		"HOST_DATA_PATH":          cfg.HostDataPath,
 		"MYSQL_ROOT_PASSWORD":     "custom-root-password-123",
 		"MYSQL_CONTAINER_NAME":    "custom-mysql-svc",
 		"POSTGRES_CONTAINER_NAME": "custom-pg-svc",

@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -152,4 +153,18 @@ func imageFile(id, path string) ([]byte, error) {
 		return nil, fmt.Errorf("cannot read image %s", path)
 	}
 	return io.ReadAll(io.LimitReader(reader, 1<<20))
+}
+
+func projectStorageArgs(path, database string) []string {
+	args := []string{
+		"-v", path + ":/var/www/html/storage/app",
+		"-v", path + ":/app/storage/app",
+		"-v", path + ":/app/data",
+	}
+	if database == "sqlite" {
+		// --mount rejects a missing file instead of creating a directory like -v.
+		file := filepath.Join(path, "sqlite", "database.sqlite")
+		args = append(args, "--mount", "type=bind,src="+file+",dst=/var/www/html/database/database.sqlite")
+	}
+	return args
 }

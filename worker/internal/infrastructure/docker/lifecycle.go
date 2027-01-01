@@ -60,17 +60,7 @@ func (s *DockerService) StartWorkerContainer(project *models.Project, imageName,
 
 	runArgs = append(runArgs, TenantHardeningArgs(memoryLimit)...)
 
-	volumes := []string{
-		"-v", fmt.Sprintf("%s:/var/www/html/storage/app", hostPersistentPath),
-		"-v", fmt.Sprintf("%s:/app/storage/app", hostPersistentPath),
-		"-v", fmt.Sprintf("%s:/app/data", hostPersistentPath),
-	}
-	if project.DatabaseOption == "sqlite" {
-		// Mount only the sqlite file to preserve Laravel's database/migrations and database/seeders.
-		hostSQLiteFile := filepath.Join(hostPersistentPath, "sqlite", "database.sqlite")
-		volumes = append(volumes, "-v", fmt.Sprintf("%s:/var/www/html/database/database.sqlite", hostSQLiteFile))
-	}
-	runArgs = append(runArgs, volumes...)
+	runArgs = append(runArgs, projectStorageArgs(hostPersistentPath, project.DatabaseOption)...)
 	runArgs = append(runArgs, imageName)
 
 	// Append custom worker command
@@ -277,17 +267,7 @@ func (s *DockerService) StartExistingImage(project *models.Project, projectDomai
 	// Traefik's Docker provider until that state transition has completed.
 	runArgs = append(runArgs, "--label", "traefik.enable=false")
 
-	volumes := []string{
-		"-v", fmt.Sprintf("%s:/var/www/html/storage/app", hostPersistentPath),
-		"-v", fmt.Sprintf("%s:/app/storage/app", hostPersistentPath),
-		"-v", fmt.Sprintf("%s:/app/data", hostPersistentPath),
-	}
-	if project.DatabaseOption == "sqlite" {
-		// Mount only the sqlite file to preserve Laravel's database/migrations and database/seeders.
-		hostSQLiteFile := filepath.Join(hostPersistentPath, "sqlite", "database.sqlite")
-		volumes = append(volumes, "-v", fmt.Sprintf("%s:/var/www/html/database/database.sqlite", hostSQLiteFile))
-	}
-	runArgs = append(runArgs, volumes...)
+	runArgs = append(runArgs, projectStorageArgs(hostPersistentPath, project.DatabaseOption)...)
 	runArgs = append(runArgs, "--pull=never")
 	runArgs = append(runArgs, imageName)
 
