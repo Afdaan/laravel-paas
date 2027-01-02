@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
 	"time"
 
+	"github.com/laravel-paas/backend/internal/services/billing/duitku"
+	"github.com/laravel-paas/backend/internal/services/billing/gateway"
 	"github.com/laravel-paas/backend/internal/services/billing/midtrans"
-	"github.com/laravel-paas/backend/internal/services/billing/pakasir"
 	"github.com/laravel-paas/backend/internal/services/billing/telegram"
 	"github.com/laravel-paas/shared/config"
 	"github.com/laravel-paas/shared/models"
@@ -26,21 +28,8 @@ type MidtransNotification = midtrans.Notification
 type MidtransGateway = midtrans.Gateway
 type MidtransClient = midtrans.Client
 
-type PakasirCreateResponse = pakasir.CreateResponse
-type PakasirTransactionDetail = pakasir.TransactionDetail
-type PakasirGateway = pakasir.Gateway
-type PakasirClient = pakasir.Client
-
 func NewMidtransClient(cfg *config.Config) *midtrans.Client {
 	return midtrans.NewClient(cfg)
-}
-
-func NewPakasirClient(cfg *config.Config) *pakasir.Client {
-	return pakasir.NewClient(cfg)
-}
-
-func pakAsirStatusToTopupStatus(status string) (models.TopupStatus, error) {
-	return pakasir.StatusToTopupStatus(status)
 }
 
 func topupStatusFromNotification(statusCode, transactionStatus, fraudStatus string) (models.TopupStatus, error) {
@@ -60,10 +49,12 @@ var (
 	ErrInvalidTopupInput          = errors.New("invalid topup input")
 	ErrTopupIdempotencyConflict   = errors.New("topup idempotency key conflict")
 	ErrTopupNotFound              = errors.New("topup not found")
+	ErrTopupModeChanged           = errors.New("payment mode changed")
 	ErrTopupRecoveryRequired      = errors.New("topup checkout recovery required")
 	ErrTopupPendingLimitExceeded  = errors.New("maximum pending topups reached")
-	ErrInvalidPaymentNotification = errors.New("invalid payment notification")
-	ErrPaymentProvider            = errors.New("payment provider unavailable")
+	ErrInvalidPaymentNotification = gateway.ErrInvalidPaymentNotification
+	ErrTopupRejected              = duitku.ErrRejected
+	ErrPaymentProvider            = gateway.ErrPaymentProvider
 )
 
 const (
@@ -80,11 +71,13 @@ const (
 )
 
 type TopupInput struct {
+	Sandbox     *bool `json:"sandbox,omitempty"`
 	PackageID   uint  `json:"topup_package_id"`
 	AmountMinor int64 `json:"amount,omitempty"` // custom topup; ignored when PackageID > 0
 }
 
 type TopupView struct {
+	Sandbox      bool               `json:"sandbox,omitempty"`
 	ID           uint               `json:"id"`
 	Credits      int64              `json:"credits"`
 	AmountMinor  int64              `json:"amount_minor"`
@@ -92,6 +85,8 @@ type TopupView struct {
 	Status       models.TopupStatus `json:"status"`
 	PaymentToken string             `json:"payment_token,omitempty"`
 	PaymentURL   string             `json:"payment_url,omitempty"`
+	ExpiresAt    *time.Time         `json:"expires_at,omitempty"`
+	ServerTime   *time.Time         `json:"server_time,omitempty"`
 }
 
 type TopupService struct {
@@ -99,31 +94,31 @@ type TopupService struct {
 	wallets          *WalletService
 	cfg              *config.Config
 	gateway          MidtransGateway
-	pakasirGateway   PakasirGateway
+	duitkuGateway    duitku.Gateway
 	telegramNotifier *telegram.Client
 	settingService   *setting.SettingService
 	billingProfile   *BillingProfileService
 }
 
-func NewTopupService(db *gorm.DB, wallets *WalletService, cfg *config.Config, gateway MidtransGateway, pakasirGateway ...PakasirGateway) *TopupService {
+func NewTopupService(db *gorm.DB, wallets *WalletService, cfg *config.Config, gateway MidtransGateway, duitkuGateway ...duitku.Gateway) *TopupService {
 	if wallets == nil {
 		wallets = NewWalletService(db)
 	}
 	if gateway == nil {
 		gateway = NewMidtransClient(cfg)
 	}
-	var pGateway PakasirGateway
-	if len(pakasirGateway) > 0 && pakasirGateway[0] != nil {
-		pGateway = pakasirGateway[0]
-	} else {
-		pGateway = NewPakasirClient(cfg)
+	var client duitku.Gateway
+	if len(duitkuGateway) > 0 {
+		client = duitkuGateway[0]
+	} else if cfg != nil {
+		client = duitku.NewClient(cfg.DuitkuMerchantCode, cfg.DuitkuAPIKey)
 	}
 	return &TopupService{
 		db:               db,
 		wallets:          wallets,
 		cfg:              cfg,
 		gateway:          gateway,
-		pakasirGateway:   pGateway,
+		duitkuGateway:    client,
 		telegramNotifier: telegram.NewClient(cfg),
 		billingProfile:   NewBillingProfileService(db),
 	}
@@ -137,28 +132,26 @@ func (s *TopupService) SetSettingService(settingService *setting.SettingService)
 	s.settingService = settingService
 }
 
+func (s *TopupService) midtransProvider() string {
+	if s.cfg != nil && s.cfg.AppEnv == "production" {
+		return models.BillingProviderMidtrans
+	}
+	return models.BillingProviderMidtransSandbox
+}
+
 func (s *TopupService) activeProvider(ctx context.Context) (string, error) {
-	if s.settingService != nil {
-		val, found, err := s.settingService.GetUncached(ctx, models.SettingDefaultPaymentProvider)
-		if err != nil {
-			return "", fmt.Errorf("%w: failed to query payment provider setting: %w", ErrPaymentProvider, err)
-		}
-		if found {
-			normalized := models.NormalizePaymentProvider(val)
-			if normalized == "" {
-				return "", fmt.Errorf("%w: invalid default payment provider configured: %q", ErrPaymentProvider, val)
-			}
-			return normalized, nil
-		}
+	val, found, err := s.settingService.GetUncached(ctx, models.SettingDefaultPaymentProvider)
+	if err != nil {
+		return "", fmt.Errorf("%w: failed to query payment provider setting: %w", ErrPaymentProvider, err)
 	}
-	if s.cfg != nil && s.cfg.BillingTopupProvider != "" {
-		normalized := models.NormalizePaymentProvider(s.cfg.BillingTopupProvider)
-		if normalized == "" {
-			return "", fmt.Errorf("%w: invalid billing topup provider configured in env: %q", ErrPaymentProvider, s.cfg.BillingTopupProvider)
-		}
-		return normalized, nil
+	provider := models.NormalizePaymentProvider(val)
+	if !found || provider == models.BillingProviderDisabled {
+		return "", ErrTopupDisabled
 	}
-	return models.BillingProviderPakasir, nil
+	if provider == "" {
+		return "", ErrPaymentProvider
+	}
+	return provider, nil
 }
 
 func (s *TopupService) Create(ctx context.Context, userID uint, clientKey string, input TopupInput) (TopupView, error) {
@@ -171,6 +164,9 @@ func (s *TopupService) Create(ctx context.Context, userID uint, clientKey string
 	provider, err := s.activeProvider(ctx)
 	if err != nil {
 		return TopupView{}, err
+	}
+	if input.Sandbox != nil && *input.Sandbox != models.SandboxProvider(provider) {
+		return TopupView{}, ErrTopupModeChanged
 	}
 	if err := s.validateCreate(ctx, userID, clientKey, input, provider); err != nil {
 		return TopupView{}, err
@@ -189,7 +185,7 @@ func (s *TopupService) Create(ctx context.Context, userID uint, clientKey string
 		}
 
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("wallet_id = ? AND client_idempotency_key = ?", wallet.ID, clientKey).First(&topup).Error; err == nil {
-			if !topupIdempotencyMatch(topup, input) {
+			if topup.Provider != provider || !topupIdempotencyMatch(topup, input) {
 				return ErrTopupIdempotencyConflict
 			}
 			return nil
@@ -197,8 +193,13 @@ func (s *TopupService) Create(ctx context.Context, userID uint, clientKey string
 			return fmt.Errorf("lock existing topup: %w", err)
 		}
 
+		if provider == models.BillingProviderDuitku {
+			if err := expireDuitkuCheckouts(tx, time.Now(), wallet.ID); err != nil {
+				return err
+			}
+		}
 		var pendingCount int64
-		if err := tx.Model(&models.Topup{}).Where("wallet_id = ? AND status = ?", wallet.ID, models.TopupStatusPending).Count(&pendingCount).Error; err != nil {
+		if err := tx.Model(&models.Topup{}).Where("wallet_id = ? AND status = ? AND provider = ?", wallet.ID, models.TopupStatusPending, provider).Count(&pendingCount).Error; err != nil {
 			return fmt.Errorf("count pending topups: %w", err)
 		}
 		if pendingCount >= MaxPendingTopupsPerWallet {
@@ -253,6 +254,14 @@ func (s *TopupService) Create(ctx context.Context, userID uint, clientKey string
 			}
 		}
 
+		if provider == models.BillingProviderDuitku && (topup.Currency != models.BillingCurrencyIDR || topup.Credits <= 0) {
+			return ErrInvalidTopupInput
+		}
+		if provider == models.BillingProviderDuitku {
+			topup.CreatedAt = time.Now().UTC()
+			deadline := topup.CreatedAt.Add(duitkuCheckoutTTL)
+			topup.ExpiresAt = &deadline
+		}
 		result := tx.Clauses(clause.OnConflict{
 			Columns:   []clause.Column{{Name: "wallet_id"}, {Name: "client_idempotency_key"}},
 			DoNothing: true,
@@ -264,7 +273,7 @@ func (s *TopupService) Create(ctx context.Context, userID uint, clientKey string
 			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("wallet_id = ? AND client_idempotency_key = ?", wallet.ID, clientKey).First(&topup).Error; err != nil {
 				return fmt.Errorf("lock concurrent topup replay: %w", err)
 			}
-			if !topupIdempotencyMatch(topup, input) {
+			if topup.Provider != provider || !topupIdempotencyMatch(topup, input) {
 				return ErrTopupIdempotencyConflict
 			}
 		}
@@ -277,20 +286,6 @@ func (s *TopupService) Create(ctx context.Context, userID uint, clientKey string
 		return TopupView{}, err
 	}
 	return topupView(topup), nil
-}
-
-func isValidProviderOrderRef(ref string) bool {
-	if ref == "" || len(ref) > 255 || strings.TrimSpace(ref) != ref {
-		return false
-	}
-	for i := 0; i < len(ref); i++ {
-		c := ref[i]
-		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' {
-			continue
-		}
-		return false
-	}
-	return true
 }
 
 func (s *TopupService) Reconcile(ctx context.Context, userID, topupID uint) (TopupView, error) {
@@ -313,14 +308,14 @@ func (s *TopupService) Reconcile(ctx context.Context, userID, topupID uint) (Top
 		return TopupView{}, fmt.Errorf("load topup for reconciliation: %w", err)
 	}
 
-	return s.reconcileTopupRecord(ctx, topup)
+	return s.reconcileTopupRecord(ctx, userID, topup, "manual")
 }
 
 func (s *TopupService) ReconcileByProviderOrderID(ctx context.Context, userID uint, providerOrderID string) (TopupView, error) {
 	if err := s.validatePaymentProcessing(ctx); err != nil {
 		return TopupView{}, err
 	}
-	if userID == 0 || !isValidProviderOrderRef(providerOrderID) {
+	if userID == 0 || !gateway.ValidOrderRef(providerOrderID) {
 		return TopupView{}, ErrInvalidTopupInput
 	}
 
@@ -336,14 +331,22 @@ func (s *TopupService) ReconcileByProviderOrderID(ctx context.Context, userID ui
 		return TopupView{}, fmt.Errorf("load topup for reconciliation: %w", err)
 	}
 
-	return s.reconcileTopupRecord(ctx, topup)
+	return s.reconcileTopupRecord(ctx, userID, topup, "return")
 }
 
-func (s *TopupService) reconcileTopupRecord(ctx context.Context, topup models.Topup) (TopupView, error) {
-	if topup.Provider == models.BillingProviderPakasir {
-		if err := s.ProcessPakasirWebhook(ctx, topup.ProviderOrderID, topup.AmountMinor, ""); err != nil {
+func (s *TopupService) reconcileTopupRecord(ctx context.Context, userID uint, topup models.Topup, source string) (TopupView, error) {
+	if topup.Provider == models.BillingProviderDuitku {
+		if !s.cfg.CanTopup(models.BillingProviderDuitku, userID) {
+			return TopupView{}, ErrTopupDisabled
+		}
+		if isTerminalTopupStatus(topup.Status) && topup.Status != models.TopupStatusExpired {
+			return topupView(topup), nil
+		}
+		if err := s.checkDuitku(ctx, topup, source, nil); err != nil {
 			return TopupView{}, err
 		}
+	} else if topup.Provider != s.midtransProvider() || !s.cfg.CanTopup(topup.Provider, userID) {
+		return TopupView{}, ErrTopupDisabled
 	} else if s.gateway != nil {
 		notification, err := s.gateway.GetTransactionStatus(ctx, topup.ProviderOrderID)
 		if err != nil {
@@ -356,7 +359,7 @@ func (s *TopupService) reconcileTopupRecord(ctx context.Context, topup models.To
 	if err := s.db.WithContext(ctx).First(&topup, topup.ID).Error; err != nil {
 		return TopupView{}, fmt.Errorf("reload reconciled topup: %w", err)
 	}
-	if topup.Status == models.TopupStatusPending && topup.ProviderRequestState == providerRequestCreating && topup.ProviderPaymentToken == "" {
+	if topup.Provider == s.midtransProvider() && topup.Status == models.TopupStatusPending && topup.ProviderRequestState == providerRequestCreating && topup.ProviderPaymentToken == "" {
 		if err := s.recoverPaymentRequest(ctx, &topup); err != nil {
 			return TopupView{}, err
 		}
@@ -364,7 +367,7 @@ func (s *TopupService) reconcileTopupRecord(ctx context.Context, topup models.To
 			return TopupView{}, fmt.Errorf("reload recovered topup: %w", err)
 		}
 	}
-	if topup.Status == models.TopupStatusPending && topup.ProviderRequestState == providerRequestCreating && topup.ProviderPaymentToken == "" {
+	if topup.Provider == s.midtransProvider() && topup.Status == models.TopupStatusPending && topup.ProviderRequestState == providerRequestCreating && topup.ProviderPaymentToken == "" {
 		return TopupView{}, ErrTopupRecoveryRequired
 	}
 	return topupView(topup), nil
@@ -374,20 +377,17 @@ func (s *TopupService) validateCreate(ctx context.Context, userID uint, clientKe
 	if err := s.validatePaymentProcessing(ctx); err != nil {
 		return err
 	}
-	if s.cfg != nil && !s.cfg.BillingTopupEnabled {
-		return ErrTopupDisabled
-	}
 	switch provider {
-	case models.BillingProviderPakasir:
-		if s.cfg != nil && !s.cfg.PakasirEnabled {
-			return fmt.Errorf("%w: Pakasir gateway is disabled (PAKASIR_ENABLED=false)", ErrPaymentProvider)
+	case models.BillingProviderDuitku:
+		if !s.cfg.CanTopup(models.BillingProviderDuitku, userID) || s.duitkuGateway == nil {
+			return ErrTopupDisabled
 		}
-		if s.pakasirGateway == nil || (s.cfg != nil && (s.cfg.PakasirProjectSlug == "" || s.cfg.PakasirAPIKey == "")) {
-			return fmt.Errorf("%w: Pakasir provider not configured", ErrPaymentProvider)
-		}
-	case models.BillingProviderMidtrans:
-		if s.gateway == nil || (s.cfg != nil && (s.cfg.MidtransServerKey == "" || s.cfg.MidtransMerchantID == "")) {
+	case models.BillingProviderMidtrans, models.BillingProviderMidtransSandbox:
+		if s.gateway == nil || !s.cfg.PaymentReady(provider) {
 			return fmt.Errorf("%w: Midtrans provider not configured", ErrPaymentProvider)
+		}
+		if !s.cfg.CanTopup(provider, userID) {
+			return ErrTopupDisabled
 		}
 	default:
 		return fmt.Errorf("%w: unsupported payment provider %q", ErrPaymentProvider, provider)
@@ -419,7 +419,7 @@ func (s *TopupService) validatePaymentProcessing(ctx context.Context) error {
 	if ctx == nil {
 		return fmt.Errorf("%w: context is required", ErrInvalidTopupInput)
 	}
-	if s.cfg != nil && (!s.cfg.BillingEnabled || !s.cfg.BillingTopupEnabled) {
+	if s.cfg != nil && !s.cfg.BillingEnabled {
 		return ErrTopupDisabled
 	}
 	return nil

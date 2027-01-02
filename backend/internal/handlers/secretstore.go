@@ -528,7 +528,7 @@ func escapeJSONControlCharactersInStrings(raw []byte) []byte {
 			escaped = append(escaped, '\\', 't')
 		default:
 			if b < 0x20 {
-				escaped = append(escaped, []byte(fmt.Sprintf("\\u%04x", b))...)
+				escaped = fmt.Appendf(escaped, "\\u%04x", b)
 				continue
 			}
 			escaped = append(escaped, b)

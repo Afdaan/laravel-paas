@@ -267,18 +267,17 @@ func TestStaleSessionRecoversAccessToProtectedBillingRouteAfterReauth(t *testing
 	}
 
 	cfg := &config.Config{
-		JWTSecret:           "abcdefghijklmnopqrstuvwxyz123456",
-		JWTKeyID:            "current",
-		JWTIssuer:           "runara",
-		JWTAudience:         "runara-api",
-		JWTExpiryHours:      24,
-		CSRFSecret:          "abcdefghijklmnopqrstuvwxyz123456",
-		FrontendURL:         "http://example.test",
-		BillingEnabled:      true,
-		BillingTopupEnabled: true,
-		PakasirEnabled:      true,
-		PakasirProjectSlug:  "slug-1",
-		PakasirAPIKey:       "key-1",
+		JWTSecret:          "abcdefghijklmnopqrstuvwxyz123456",
+		JWTKeyID:           "current",
+		JWTIssuer:          "runara",
+		JWTAudience:        "runara-api",
+		JWTExpiryHours:     24,
+		CSRFSecret:         "abcdefghijklmnopqrstuvwxyz123456",
+		FrontendURL:        "https://example.test",
+		BillingEnabled:     true,
+		DuitkuMerchantCode: "D123",
+		DuitkuAPIKey:       "sandbox-test",
+		AppEnv:             "development",
 	}
 
 	client, mock := redismock.NewClientMock()
@@ -316,9 +315,9 @@ func TestStaleSessionRecoversAccessToProtectedBillingRouteAfterReauth(t *testing
 
 	// Step 1: Initial mutation with stale/legacy session passes JWTAuth and CSRF,
 	// but is blocked by RequireRecentBillingAuthentication (403 RECENT_AUTH_REQUIRED)
-	req1 := httptest.NewRequest(http.MethodPut, "/admin/billing/payment-provider", strings.NewReader(`{"provider":"pakasir","reason":"Initial config"}`))
+	req1 := httptest.NewRequest(http.MethodPut, "/admin/billing/payment-provider", strings.NewReader(`{"provider":"duitku_sandbox","reason":"Initial config"}`))
 	req1.Header.Set("Content-Type", "application/json")
-	req1.Header.Set("Origin", "http://example.test")
+	req1.Header.Set("Origin", "https://example.test")
 	req1.Header.Set("X-CSRF-Token", oldSession.CSRFToken)
 	req1.Header.Set("X-Request-ID", "req-test-reauth-1")
 	req1.Header.Set("Cookie", fmt.Sprintf("paas_session=%s; paas_csrf=%s", oldSession.Token, oldSession.CSRFToken))
@@ -334,7 +333,7 @@ func TestStaleSessionRecoversAccessToProtectedBillingRouteAfterReauth(t *testing
 	// Step 2: Re-authenticate with superadmin password via POST /re-auth -> 204 No Content and replacement cookies issued
 	req2 := httptest.NewRequest(http.MethodPost, "/re-auth", strings.NewReader(`{"password":"super-secret"}`))
 	req2.Header.Set("Content-Type", "application/json")
-	req2.Header.Set("Origin", "http://example.test")
+	req2.Header.Set("Origin", "https://example.test")
 	req2.Header.Set("X-CSRF-Token", oldSession.CSRFToken)
 	req2.Header.Set("X-Request-ID", "req-test-reauth-2")
 	req2.Header.Set("Cookie", fmt.Sprintf("paas_session=%s; paas_csrf=%s", oldSession.Token, oldSession.CSRFToken))
@@ -350,6 +349,9 @@ func TestStaleSessionRecoversAccessToProtectedBillingRouteAfterReauth(t *testing
 	// Extract new session and CSRF tokens from cookies
 	var newSessionToken, newCSRFToken string
 	for _, cookie := range resp2.Cookies() {
+		if !cookie.Secure {
+			t.Fatalf("missing Secure on HTTPS development cookie %s", cookie.Name)
+		}
 		switch cookie.Name {
 		case "paas_session":
 			newSessionToken = cookie.Value
@@ -365,9 +367,9 @@ func TestStaleSessionRecoversAccessToProtectedBillingRouteAfterReauth(t *testing
 	}
 
 	// Step 3: Retry original mutation with replacement session, replacement CSRF cookie, and replacement X-CSRF-Token header -> 200 OK!
-	req3 := httptest.NewRequest(http.MethodPut, "/admin/billing/payment-provider", strings.NewReader(`{"provider":"pakasir","reason":"Initial config"}`))
+	req3 := httptest.NewRequest(http.MethodPut, "/admin/billing/payment-provider", strings.NewReader(`{"provider":"duitku_sandbox","reason":"Initial config"}`))
 	req3.Header.Set("Content-Type", "application/json")
-	req3.Header.Set("Origin", "http://example.test")
+	req3.Header.Set("Origin", "https://example.test")
 	req3.Header.Set("X-CSRF-Token", newCSRFToken)
 	req3.Header.Set("X-Request-ID", "req-test-reauth-3")
 	req3.Header.Set("Cookie", fmt.Sprintf("paas_session=%s; paas_csrf=%s", newSessionToken, newCSRFToken))

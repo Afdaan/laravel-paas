@@ -38,6 +38,10 @@ func (s *TopupService) processNotification(ctx context.Context, notification Mid
 	if err := s.validatePaymentProcessing(ctx); err != nil {
 		return err
 	}
+	provider := s.midtransProvider()
+	if !s.cfg.PaymentReady(provider) {
+		return ErrTopupDisabled
+	}
 	validated, err := s.validateNotification(notification)
 	if err != nil {
 		return err
@@ -47,6 +51,9 @@ func (s *TopupService) processNotification(ctx context.Context, notification Mid
 		return fmt.Errorf("marshal validated payment event: %w", err)
 	}
 	eventKey := paymentEventKey(payloadJSON)
+	if models.SandboxProvider(provider) {
+		eventKey = "sandbox:" + eventKey
+	}
 
 	// The provider status endpoint carries the authoritative cumulative refund
 	// amount. Cross-check every reversal webhook before touching the wallet.
@@ -73,6 +80,9 @@ func (s *TopupService) processNotification(ctx context.Context, notification Mid
 			return fmt.Errorf("marshal cross-checked payment event: %w", err)
 		}
 		eventKey = paymentEventKey(payloadJSON)
+		if models.SandboxProvider(provider) {
+			eventKey = "sandbox:" + eventKey
+		}
 	}
 
 	var creditedUserID uint
@@ -82,7 +92,7 @@ func (s *TopupService) processNotification(ctx context.Context, notification Mid
 			Columns:   []clause.Column{{Name: "event_key"}},
 			DoNothing: true,
 		}).Create(&models.PaymentEvent{
-			Provider:        models.BillingProviderMidtrans,
+			Provider:        provider,
 			EventKey:        eventKey,
 			ProviderOrderID: validated.OrderID,
 			PayloadJSON:     string(payloadJSON),
@@ -101,7 +111,7 @@ func (s *TopupService) processNotification(ctx context.Context, notification Mid
 			ID       uint
 			WalletID uint
 		}
-		if err := tx.Session(&gorm.Session{}).Model(&models.Topup{}).Select("id, wallet_id").Where("provider = ? AND provider_order_id = ?", models.BillingProviderMidtrans, validated.OrderID).First(&topupRef).Error; err != nil {
+		if err := tx.Session(&gorm.Session{}).Model(&models.Topup{}).Select("id, wallet_id").Where("provider = ? AND provider_order_id = ?", provider, validated.OrderID).First(&topupRef).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrTopupNotFound
 			}
@@ -139,14 +149,7 @@ func (s *TopupService) processNotification(ctx context.Context, notification Mid
 				if err != nil {
 					return err
 				}
-				if _, err := s.wallets.applyInTransaction(tx, LedgerMutation{
-					UserID:         userID,
-					EntryType:      models.WalletLedgerEntryTopup,
-					AmountCredits:  topup.Credits,
-					IdempotencyKey: fmt.Sprintf("topup:%s:credit", topup.ProviderOrderID),
-					ReferenceType:  "topup",
-					ReferenceID:    strconv.FormatUint(uint64(topup.ID), 10),
-				}, true); err != nil {
+				if err := s.creditTopup(tx, userID, topup); err != nil {
 					return err
 				}
 				if topup.Status != models.TopupStatusPaid {
@@ -193,9 +196,9 @@ func (s *TopupService) processNotification(ctx context.Context, notification Mid
 		s.retryDueInvoices(ctx, creditedUserID)
 	}
 
-	if s.telegramNotifier != nil {
+	if !models.SandboxProvider(provider) && s.telegramNotifier != nil {
 		var topup models.Topup
-		if err := s.db.WithContext(ctx).Where("provider = ? AND provider_order_id = ?", models.BillingProviderMidtrans, validated.OrderID).First(&topup).Error; err == nil {
+		if err := s.db.WithContext(ctx).Where("provider = ? AND provider_order_id = ?", provider, validated.OrderID).First(&topup).Error; err == nil {
 			userID, _ := loadWalletUserID(s.db, topup.WalletID)
 			userEmail := loadUserEmail(s.db, userID)
 			currentBal, hasBal := loadWalletBalance(s.db, topup.WalletID)
@@ -217,181 +220,8 @@ func (s *TopupService) processNotification(ctx context.Context, notification Mid
 				BalanceBefore:  balBefore,
 				BalanceAfter:   balAfter,
 				HasBalanceInfo: hasBal,
-				Provider:       models.BillingProviderMidtrans,
+				Provider:       provider,
 				Status:         validated.Status,
-				PaidAt:         topup.PaidAt,
-			})
-		}
-	}
-
-	return nil
-}
-
-func (s *TopupService) ProcessPakasirWebhook(ctx context.Context, orderID string, amountMinor int64, webhookStatus string) error {
-	if s.cfg != nil && (!s.cfg.BillingTopupEnabled || !s.cfg.PakasirEnabled) {
-		return ErrTopupDisabled
-	}
-	if orderID == "" || amountMinor <= 0 {
-		return ErrInvalidPaymentNotification
-	}
-
-	// 1. Fast local verification: ensure order exists and amount matches before calling outbound provider API
-	var localTopup models.Topup
-	if err := s.db.WithContext(ctx).Where("provider = ? AND provider_order_id = ?", models.BillingProviderPakasir, orderID).First(&localTopup).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return ErrTopupNotFound
-		}
-		return fmt.Errorf("lookup topup for pakasir notification: %w", err)
-	}
-	if localTopup.AmountMinor != amountMinor {
-		return ErrInvalidPaymentNotification
-	}
-	if localTopup.Status == models.TopupStatusPaid {
-		return nil
-	}
-
-	if s.pakasirGateway == nil {
-		return ErrPaymentProvider
-	}
-
-	detail, err := s.pakasirGateway.GetTransactionDetail(ctx, orderID, amountMinor)
-	if err != nil {
-		return fmt.Errorf("%w: verify transaction detail with pakasir: %v", ErrPaymentProvider, err)
-	}
-
-	if detail.OrderID != orderID || detail.Amount != amountMinor {
-		return ErrInvalidPaymentNotification
-	}
-
-	status, err := pakAsirStatusToTopupStatus(detail.Status)
-	if err != nil {
-		return ErrInvalidPaymentNotification
-	}
-
-	payloadJSON, err := json.Marshal(detail)
-	if err != nil {
-		return fmt.Errorf("marshal pakasir payment event: %w", err)
-	}
-	eventKey := fmt.Sprintf("pakasir:%s:%s", orderID, detail.Status)
-
-	var creditedUserID uint
-	var wasTransitioned bool
-	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		event := models.PaymentEvent{
-			Provider:        models.BillingProviderPakasir,
-			EventKey:        eventKey,
-			ProviderOrderID: orderID,
-			PayloadJSON:     string(payloadJSON),
-		}
-		result := tx.Clauses(clause.OnConflict{
-			Columns:   []clause.Column{{Name: "event_key"}},
-			DoNothing: true,
-		}).Create(&event)
-		if result.Error != nil {
-			return fmt.Errorf("record payment event: %w", result.Error)
-		}
-		if result.RowsAffected == 0 {
-			return nil
-		}
-
-		var topupRef struct {
-			ID       uint
-			WalletID uint
-		}
-		if err := tx.Model(&models.Topup{}).Select("id, wallet_id").Where("provider = ? AND provider_order_id = ?", models.BillingProviderPakasir, orderID).First(&topupRef).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return ErrTopupNotFound
-			}
-			return fmt.Errorf("lookup topup reference: %w", err)
-		}
-
-		// Global Lock Hierarchy: Lock Wallet first, then Topup, then BillableResource, then Invoice.
-		var lockedWallet models.Wallet
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&lockedWallet, topupRef.WalletID).Error; err != nil {
-			return fmt.Errorf("lock wallet for pakasir notification: %w", err)
-		}
-
-		var topup models.Topup
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&topup, topupRef.ID).Error; err != nil {
-			return fmt.Errorf("lock topup for pakasir notification: %w", err)
-		}
-		if topup.AmountMinor != amountMinor {
-			return ErrInvalidPaymentNotification
-		}
-
-		if topup.Status == models.TopupStatusPaid {
-			return nil
-		}
-
-		switch status {
-		case models.TopupStatusPaid:
-			topup.Status = models.TopupStatusPaid
-			now := time.Now().UTC()
-			topup.PaidAt = &now
-			topup.ProviderRequestState = providerRequestTerminal
-			if err := tx.Save(&topup).Error; err != nil {
-				return fmt.Errorf("save paid topup: %w", err)
-			}
-			walletUserID, err := loadWalletUserID(tx, topup.WalletID)
-			if err != nil {
-				return err
-			}
-			idempotencyKey := fmt.Sprintf("topup:%s:%s", models.BillingProviderPakasir, topup.ProviderOrderID)
-			topupIDStr := strconv.FormatUint(uint64(topup.ID), 10)
-			if _, err := s.wallets.applyInTransaction(tx, LedgerMutation{
-				UserID:         walletUserID,
-				EntryType:      models.WalletLedgerEntryTopup,
-				AmountCredits:  topup.Credits,
-				IdempotencyKey: idempotencyKey,
-				ReferenceType:  "topup",
-				ReferenceID:    topupIDStr,
-			}, true); err != nil {
-				return fmt.Errorf("credit wallet balance: %w", err)
-			}
-			creditedUserID = walletUserID
-			wasTransitioned = true
-		case models.TopupStatusFailed, models.TopupStatusExpired:
-			topup.Status = status
-			topup.ProviderRequestState = providerRequestTerminal
-			if err := tx.Save(&topup).Error; err != nil {
-				return fmt.Errorf("save failed topup: %w", err)
-			}
-			wasTransitioned = true
-		}
-		if err := tx.Model(&event).Update("processed_at", time.Now().UTC()).Error; err != nil {
-			return fmt.Errorf("mark payment event processed: %w", err)
-		}
-		return nil
-	})
-
-	if err != nil {
-		return err
-	}
-
-	if creditedUserID != 0 {
-		s.retryDueInvoices(ctx, creditedUserID)
-	}
-
-	if wasTransitioned && s.telegramNotifier != nil {
-		var topup models.Topup
-		if fetchErr := s.db.WithContext(ctx).Where("provider = ? AND provider_order_id = ?", models.BillingProviderPakasir, orderID).First(&topup).Error; fetchErr == nil {
-			walletUserID, _ := loadWalletUserID(s.db, topup.WalletID)
-			userEmail := loadUserEmail(s.db, walletUserID)
-			currentBal, hasBal := loadWalletBalance(s.db, topup.WalletID)
-			balBefore, balAfter := calculateBalanceBeforeAfter(topup.Status, currentBal, topup.Credits)
-
-			s.telegramNotifier.SendTopupNotification(telegram.NotificationMessage{
-				OrderID:        orderID,
-				UserEmail:      userEmail,
-				UserID:         walletUserID,
-				AmountMinor:    topup.AmountMinor,
-				Currency:       topup.Currency,
-				Credits:        topup.Credits,
-				BalanceBefore:  balBefore,
-				BalanceAfter:   balAfter,
-				HasBalanceInfo: hasBal,
-				Provider:       models.BillingProviderPakasir,
-				Status:         topup.Status,
 				PaidAt:         topup.PaidAt,
 			})
 		}
@@ -600,4 +430,16 @@ func (s *TopupService) validateNotification(notification MidtransNotification) (
 		FraudStatus:       notification.FraudStatus,
 		RefundAmountMinor: refundAmount,
 	}, nil
+}
+
+func (s *TopupService) creditTopup(tx *gorm.DB, userID uint, topup models.Topup) error {
+	_, err := s.wallets.applyInTransaction(tx, LedgerMutation{
+		UserID:         userID,
+		EntryType:      models.WalletLedgerEntryTopup,
+		AmountCredits:  topup.Credits,
+		IdempotencyKey: fmt.Sprintf("topup:%s:credit", topup.ProviderOrderID),
+		ReferenceType:  "topup",
+		ReferenceID:    strconv.FormatUint(uint64(topup.ID), 10),
+	}, true)
+	return err
 }

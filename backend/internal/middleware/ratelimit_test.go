@@ -178,7 +178,7 @@ func TestRateLimitMidtransWebhookDistributedAndFallback(t *testing.T) {
 	assert.Equal(t, 200, resp.StatusCode)
 }
 
-func TestRateLimitPakasirWebhookDistributedAndFallback(t *testing.T) {
+func TestRateLimitDuitkuWebhookDistributedAndFallback(t *testing.T) {
 	// 1. Distributed allowed path
 	appAllowed := fiber.New(fiber.Config{
 		ErrorHandler: func(c *fiber.Ctx, err error) error {
@@ -188,11 +188,11 @@ func TestRateLimitPakasirWebhookDistributedAndFallback(t *testing.T) {
 			return c.SendStatus(500)
 		},
 	})
-	appAllowed.Post("/webhook/pakasir", RateLimitPakasirWebhook(&mockLimiter{allowed: true, ttl: 0, err: nil}), func(c *fiber.Ctx) error {
+	appAllowed.Post("/webhook/duitku", RateLimitDuitkuWebhook(&mockLimiter{allowed: true, ttl: 0, err: nil}), func(c *fiber.Ctx) error {
 		return c.SendString("ok")
 	})
 
-	req := httptest.NewRequest("POST", "/webhook/pakasir", nil)
+	req := httptest.NewRequest("POST", "/webhook/duitku", nil)
 	resp, err := appAllowed.Test(req)
 	assert.NoError(t, err)
 	assert.Equal(t, 200, resp.StatusCode)
@@ -206,11 +206,11 @@ func TestRateLimitPakasirWebhookDistributedAndFallback(t *testing.T) {
 			return c.SendStatus(500)
 		},
 	})
-	appDenied.Post("/webhook/pakasir", RateLimitPakasirWebhook(&mockLimiter{allowed: false, ttl: 30 * time.Second, err: nil}), func(c *fiber.Ctx) error {
+	appDenied.Post("/webhook/duitku", RateLimitDuitkuWebhook(&mockLimiter{allowed: false, ttl: 30 * time.Second, err: nil}), func(c *fiber.Ctx) error {
 		return c.SendString("ok")
 	})
 
-	req = httptest.NewRequest("POST", "/webhook/pakasir", nil)
+	req = httptest.NewRequest("POST", "/webhook/duitku", nil)
 	resp, err = appDenied.Test(req)
 	assert.NoError(t, err)
 	assert.Equal(t, 429, resp.StatusCode)
@@ -225,11 +225,11 @@ func TestRateLimitPakasirWebhookDistributedAndFallback(t *testing.T) {
 			return c.SendStatus(500)
 		},
 	})
-	appFallback.Post("/webhook/pakasir", RateLimitPakasirWebhook(&mockLimiter{err: assert.AnError}), func(c *fiber.Ctx) error {
+	appFallback.Post("/webhook/duitku", RateLimitDuitkuWebhook(&mockLimiter{err: assert.AnError}), func(c *fiber.Ctx) error {
 		return c.SendString("ok")
 	})
 
-	req = httptest.NewRequest("POST", "/webhook/pakasir", nil)
+	req = httptest.NewRequest("POST", "/webhook/duitku", nil)
 	resp, err = appFallback.Test(req)
 	assert.NoError(t, err)
 	assert.Equal(t, 200, resp.StatusCode)

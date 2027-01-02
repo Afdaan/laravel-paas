@@ -594,8 +594,16 @@ export const billingAPI = {
   status: () =>
     api.get<BillingStatus[]>('/billing/status'),
 
-  createTopup: (topupPackageID: number, idempotencyKey: string, amount?: number) =>
-    api.post<import('@/types').TopupResponse>('/billing/topups', { topup_package_id: topupPackageID, ...(amount ? { amount } : {}) }, { headers: { 'Idempotency-Key': idempotencyKey } }),
+  createTopup: (topupPackageID: number, idempotencyKey: string, amount?: number, expectedSandbox?: boolean) =>
+    api.post<import('@/types').TopupResponse>(
+      '/billing/topups',
+      {
+        topup_package_id: topupPackageID,
+        ...(amount ? { amount } : {}),
+        ...(typeof expectedSandbox === 'boolean' ? { sandbox: expectedSandbox } : {}),
+      },
+      { headers: { 'Idempotency-Key': idempotencyKey } },
+    ),
 
   reconcileTopup: (topupID: number) =>
     api.post<import('@/types').TopupResponse>(`/billing/topups/${topupID}/reconcile`),
@@ -619,7 +627,7 @@ export const billingAPI = {
   adminWallet: (userID: number) => api.get(`/admin/billing/wallets/${userID}`),
   adminWallets: (params: { page?: number; limit?: number; search?: string } = {}) => api.get('/admin/billing/wallets', { params }),
   adminInvoices: (params: { page?: number; limit?: number; search?: string; status?: string } = {}) => api.get('/admin/billing/invoices', { params }),
-  adminTopups: (params: { page?: number; limit?: number; search?: string; status?: string } = {}) => api.get('/admin/billing/topups', { params }),
+  adminTopups: (params: { page?: number; limit?: number; search?: string; status?: string; mode?: 'sandbox' | 'production' } = {}) => api.get('/admin/billing/topups', { params }),
   createSpec: (data: unknown) => api.post('/admin/billing/specs', data),
   createTopupPackage: (data: unknown) => api.post('/admin/billing/topup-packages', data),
   updateTopupPackage: (id: number, data: unknown) => api.put(`/admin/billing/topup-packages/${id}`, data),

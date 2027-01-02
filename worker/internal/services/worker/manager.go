@@ -221,7 +221,7 @@ func buildWorkerRunArgs(cfg *config.Config, slot int, targetVersion, containerNa
 		"--label", fmt.Sprintf("id.paas.worker.version=%s", targetVersion),
 		"-v", fmt.Sprintf("%s:/var/www/html/storage/app", projectsHostPath),
 		"-v", fmt.Sprintf("%s:/app/storage/projects", projectsHostPath),
-		"-v", fmt.Sprintf("%s:/app/data", dataHostPath),
+		"-v", fmt.Sprintf("%s:/app/storage/data", dataHostPath),
 		"-v", fmt.Sprintf("%s:/app/docker/templates:ro", templatesHostPath),
 		"-v", fmt.Sprintf("%s:/app/railpacks:ro", railpacksHostPath),
 		"-v", fmt.Sprintf("%s:%s", dockerSock, dockerSock),

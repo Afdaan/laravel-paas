@@ -211,17 +211,7 @@ func (s *DockerService) BuildAndRun(ctx context.Context, project *models.Project
 		"--label", "paas.container_role=web",
 	)
 
-	volumes := []string{
-		"-v", fmt.Sprintf("%s:/var/www/html/storage/app", hostPersistentPath),
-		"-v", fmt.Sprintf("%s:/app/storage/app", hostPersistentPath),
-		"-v", fmt.Sprintf("%s:/app/data", hostPersistentPath),
-	}
-	if project.DatabaseOption == "sqlite" {
-		// Mount only the sqlite file, not the directory, to preserve Laravel's database/migrations and database/seeders.
-		hostSQLiteFile := filepath.Join(hostPersistentPath, "sqlite", "database.sqlite")
-		volumes = append(volumes, "-v", fmt.Sprintf("%s:/var/www/html/database/database.sqlite", hostSQLiteFile))
-	}
-	runArgs = append(runArgs, volumes...)
+	runArgs = append(runArgs, projectStorageArgs(hostPersistentPath, project.DatabaseOption)...)
 	runArgs = append(runArgs, imageName)
 
 	// 4.5. Append custom start command if provided

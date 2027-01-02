@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { AxiosError } from 'axios'
-import api, { getCSRFToken, getRetryAfterSeconds, isSessionExpiredError, projectsAPI } from './api'
+import api, { billingAPI, getCSRFToken, getRetryAfterSeconds, isSessionExpiredError, projectsAPI } from './api'
 
 describe('getRetryAfterSeconds helper', () => {
   it('uses Retry-After response header as source of truth', () => {
@@ -130,7 +130,7 @@ describe('API interceptor recent-auth 403 recovery', () => {
     }
     window.addEventListener('auth:recent_auth_required', handleRecentAuth, { once: true })
 
-    const response = await api.put('/admin/billing/payment-provider', { provider: 'pakasir' }, {
+    const response = await api.put('/admin/billing/payment-provider', { provider: 'duitku_sandbox' }, {
       headers: { 'Idempotency-Key': 'idemp-123' } as any,
     })
 
@@ -166,7 +166,7 @@ describe('API interceptor recent-auth 403 recovery', () => {
     }
     window.addEventListener('auth:recent_auth_required', handleRecentAuth)
 
-    await expect(api.put('/admin/billing/payment-provider', { provider: 'pakasir' })).rejects.toThrow()
+    await expect(api.put('/admin/billing/payment-provider', { provider: 'duitku_sandbox' })).rejects.toThrow()
     // Should call once for original, once for retry, and STOP (callCount = 2, not infinite)
     expect(callCount).toBe(2)
 
@@ -190,7 +190,7 @@ describe('API interceptor recent-auth 403 recovery', () => {
     }
     window.addEventListener('auth:recent_auth_required', handleRecentAuth, { once: true })
 
-    await expect(api.put('/admin/billing/payment-provider', { provider: 'pakasir' })).rejects.toThrow()
+    await expect(api.put('/admin/billing/payment-provider', { provider: 'duitku_sandbox' })).rejects.toThrow()
   })
 
   it('does NOT retry previously cancelled request if auth:reauthenticated fires later', async () => {
@@ -212,7 +212,7 @@ describe('API interceptor recent-auth 403 recovery', () => {
     }
     window.addEventListener('auth:recent_auth_required', handleRecentAuth, { once: true })
 
-    await expect(api.put('/admin/billing/payment-provider', { provider: 'pakasir' })).rejects.toThrow()
+    await expect(api.put('/admin/billing/payment-provider', { provider: 'duitku_sandbox' })).rejects.toThrow()
     expect(callCount).toBe(1)
 
     // Now fire auth:reauthenticated later
@@ -238,7 +238,7 @@ describe('API interceptor recent-auth 403 recovery', () => {
     }
     window.addEventListener('auth:recent_auth_required', handleRecentAuth, { once: true })
 
-    await expect(api.put('/admin/billing/payment-provider', { provider: 'pakasir' })).rejects.toThrow()
+    await expect(api.put('/admin/billing/payment-provider', { provider: 'duitku_sandbox' })).rejects.toThrow()
   })
 
   it('does NOT trigger re-auth modal on CSRF_FAILED, IMPERSONATION_FORBIDDEN, or FORBIDDEN', async () => {
@@ -257,7 +257,7 @@ describe('API interceptor recent-auth 403 recovery', () => {
         return Promise.reject(error)
       }
 
-      await expect(api.put('/admin/billing/payment-provider', { provider: 'pakasir' })).rejects.toThrow()
+      await expect(api.put('/admin/billing/payment-provider', { provider: 'duitku_sandbox' })).rejects.toThrow()
       expect(dispatchSpy).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'auth:recent_auth_required' }))
     }
   })
@@ -300,7 +300,7 @@ describe('API interceptor recent-auth 403 recovery', () => {
 
     // Fire 2 concurrent requests
     const [res1, res2] = await Promise.all([
-      api.put('/admin/billing/payment-provider', { provider: 'pakasir' }),
+      api.put('/admin/billing/payment-provider', { provider: 'duitku_sandbox' }),
       api.post('/admin/billing/wallets/1/credits', { credits: 100 }, { headers: { 'Idempotency-Key': 'concurrent-key' } as any }),
     ])
 
@@ -383,5 +383,29 @@ describe('API interceptor recent-auth 403 recovery', () => {
     await expect(projectsAPI.restart('proj-1')).rejects.toThrow()
     expect(callCount).toBe(2)
     expect(dispatchSpy).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'system:updating' }))
+  })
+
+  it('sends sandbox boolean on createTopup when expectedSandbox is provided and passes mode on adminTopups', async () => {
+    const captured: any[] = []
+    api.defaults.adapter = async (config) => {
+      captured.push(config)
+      return {
+        data: { id: 1, status: 'pending' },
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        config,
+      }
+    }
+
+    await billingAPI.createTopup(1, 'key-1', undefined, true)
+    await billingAPI.createTopup(0, 'key-2', 50000, false)
+    await billingAPI.createTopup(1, 'key-3')
+    await billingAPI.adminTopups({ page: 1, limit: 10, mode: 'sandbox' })
+
+    expect(JSON.parse(captured[0].data)).toEqual({ topup_package_id: 1, sandbox: true })
+    expect(JSON.parse(captured[1].data)).toEqual({ topup_package_id: 0, amount: 50000, sandbox: false })
+    expect(JSON.parse(captured[2].data)).toEqual({ topup_package_id: 1 })
+    expect(captured[3].params).toEqual({ page: 1, limit: 10, mode: 'sandbox' })
   })
 })

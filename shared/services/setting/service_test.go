@@ -34,7 +34,7 @@ func TestSettingServiceBypassesCacheForDefaultPaymentProvider(t *testing.T) {
 	}
 
 	// SettingDefaultPaymentProvider should query DB directly and not call Redis GetCache/SetCache
-	val := service.Get(models.SettingDefaultPaymentProvider, "pakasir")
+	val := service.Get(models.SettingDefaultPaymentProvider, "")
 	if val != "midtrans" {
 		t.Fatalf("expected midtrans from DB, got %s", val)
 	}

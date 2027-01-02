@@ -64,6 +64,16 @@ const t = (key: string, data?: Record<string, unknown>) => {
     'billing.retry': 'Retry',
     'billing.loadError': 'Load error',
     'billing.refresh': 'Refresh',
+    'billing.sandboxBadge': 'Sandbox',
+    'billing.sandboxCreditsLabel': 'simulated credits',
+    'billing.admin.allModes': 'All modes',
+    'billing.admin.productionMode': 'Production',
+    'billing.admin.sandboxMode': 'Sandbox',
+    'billing.admin.simulatedAmount': 'Simulated',
+    'billing.expiresIn': 'Expires in {{countdown}}',
+    'billing.deadlineWib': 'Deadline: {{deadline}}',
+    'billing.checkoutDeadlinePassed': 'Checkout deadline passed. If you already paid, check status to confirm.',
+    'billing.expiredCheckStatusHint': 'Checkout expired. If you already paid, check status to confirm.',
     'common.rowsPerPage': 'Rows per page',
     'common.first': 'First',
     'common.previous': 'Previous',
@@ -314,5 +324,172 @@ describe('AdminBilling pricing form payload', () => {
       requestFrame.mockRestore()
       main.remove()
     }
+  })
+})
+
+describe('AdminBilling sandbox topups separation and mode filter', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    ;(useAuthStore as unknown as ReturnType<typeof vi.fn>).mockReturnValue(true)
+    ;(billingAPI.adminCatalog as ReturnType<typeof vi.fn>).mockResolvedValue({ data: { specs: [], packages: [] } })
+    ;(billingAPI.adminWallets as ReturnType<typeof vi.fn>).mockResolvedValue({ data: emptyPage })
+    ;(billingAPI.adminInvoices as ReturnType<typeof vi.fn>).mockResolvedValue({ data: emptyPage })
+    ;(billingAPI.adminSuspensions as ReturnType<typeof vi.fn>).mockResolvedValue({ data: emptyPage })
+    ;(billingAPI.adminTopups as ReturnType<typeof vi.fn>).mockResolvedValue({
+      data: {
+        page: 1,
+        limit: 10,
+        total: 2,
+        data: [
+          {
+            id: 201,
+            user_id: 1,
+            user_name: 'Tester',
+            user_email: 'tester@example.com',
+            credits: 100,
+            amount_minor: 100000,
+            currency: 'IDR',
+            status: 'paid',
+            sandbox: true,
+            created_at: '2026-08-01T00:00:00Z',
+          },
+          {
+            id: 202,
+            user_id: 2,
+            user_name: 'Customer',
+            user_email: 'customer@example.com',
+            credits: 200,
+            amount_minor: 200000,
+            currency: 'IDR',
+            status: 'paid',
+            sandbox: false,
+            created_at: '2026-08-02T00:00:00Z',
+          },
+        ],
+      },
+    })
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.clearAllMocks()
+  })
+
+  it('labels sandbox paid topups distinctly from real paid topups and sends mode query filter', async () => {
+    render(<AdminBilling />)
+    await waitFor(() => expect(billingAPI.adminTopups).toHaveBeenCalledTimes(1))
+    expect(billingAPI.adminTopups).toHaveBeenCalledWith(
+      expect.objectContaining({ mode: undefined }),
+    )
+
+    // Switch to Top-ups tab
+    await act(async () => fireEvent.click(screen.getByRole('tab', { name: /Topups/i })))
+
+    const sandboxRow = (await screen.findByText('#TOP-201')).closest('tr') as HTMLElement
+    const realRow = screen.getByText('#TOP-202').closest('tr') as HTMLElement
+
+    expect(within(sandboxRow).getByText('Sandbox')).toBeInTheDocument()
+    expect(within(sandboxRow).getByText('simulated credits')).toBeInTheDocument()
+    expect(within(sandboxRow).getByText('Simulated')).toBeInTheDocument()
+
+    expect(within(realRow).queryByText('Sandbox')).not.toBeInTheDocument()
+    expect(within(realRow).queryByText('Simulated')).not.toBeInTheDocument()
+    expect(within(realRow).getByText('credits')).toBeInTheDocument()
+
+    // Filter by sandbox mode
+    const modeInput = document.querySelector('input[name="topupMode"]') as HTMLInputElement
+    await act(async () => fireEvent.change(modeInput, { target: { value: 'sandbox' } }))
+
+    await waitFor(() =>
+      expect(billingAPI.adminTopups).toHaveBeenLastCalledWith(
+        expect.objectContaining({ mode: 'sandbox', page: 1 }),
+      ),
+    )
+
+    // Filter by production mode
+    await act(async () => fireEvent.change(modeInput, { target: { value: 'production' } }))
+
+    await waitFor(() =>
+      expect(billingAPI.adminTopups).toHaveBeenLastCalledWith(
+        expect.objectContaining({ mode: 'production', page: 1 }),
+      ),
+    )
+
+    // Reset to all modes (mode omitted / undefined)
+    await act(async () => fireEvent.change(modeInput, { target: { value: 'all' } }))
+
+    await waitFor(() =>
+      expect(billingAPI.adminTopups).toHaveBeenLastCalledWith(
+        expect.objectContaining({ mode: undefined, page: 1 }),
+      ),
+    )
+  })
+
+  it('shows Duitku countdown and WIB deadline in admin topups without changing non-Duitku rows', async () => {
+    const serverBaseMs = Date.parse('2026-12-30T15:00:00Z')
+    vi.setSystemTime(serverBaseMs)
+    ;(billingAPI.adminTopups as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      data: {
+        page: 1,
+        limit: 10,
+        total: 3,
+        data: [
+          {
+            id: 501,
+            user_id: 1,
+            user_name: 'Duitku Pending',
+            user_email: 'dp@example.com',
+            credits: 100,
+            amount_minor: 100000,
+            currency: 'IDR',
+            status: 'pending',
+            sandbox: true,
+            expires_at: new Date(serverBaseMs + 125 * 1000).toISOString(),
+            server_time: new Date(serverBaseMs).toISOString(),
+            created_at: new Date(serverBaseMs - 60 * 1000).toISOString(),
+          },
+          {
+            id: 502,
+            user_id: 2,
+            user_name: 'Duitku Expired',
+            user_email: 'de@example.com',
+            credits: 100,
+            amount_minor: 100000,
+            currency: 'IDR',
+            status: 'expired',
+            sandbox: true,
+            expires_at: new Date(serverBaseMs - 60 * 1000).toISOString(),
+            server_time: new Date(serverBaseMs).toISOString(),
+            created_at: new Date(serverBaseMs - 3600 * 1000).toISOString(),
+          },
+          {
+            id: 503,
+            user_id: 3,
+            user_name: 'Other Gateway',
+            user_email: 'og@example.com',
+            credits: 100,
+            amount_minor: 100000,
+            currency: 'IDR',
+            status: 'pending',
+            sandbox: false,
+            created_at: new Date(serverBaseMs - 60 * 1000).toISOString(),
+          },
+        ],
+      },
+    })
+
+    render(<AdminBilling />)
+    await act(async () => fireEvent.click(screen.getByRole('tab', { name: /Topups/i })))
+
+    const pendingRow = (await screen.findByText('#TOP-501')).closest('tr') as HTMLElement
+    const expiredRow = screen.getByText('#TOP-502').closest('tr') as HTMLElement
+    const otherRow = screen.getByText('#TOP-503').closest('tr') as HTMLElement
+
+    expect(pendingRow).toHaveTextContent('Expires in 02:05')
+    expect(pendingRow).toHaveTextContent(/Deadline:.*WIB/)
+    expect(expiredRow).toHaveTextContent(/Deadline:.*WIB/)
+    expect(expiredRow).toHaveTextContent(/Checkout expired/i)
+    expect(otherRow).not.toHaveTextContent(/WIB/)
+    expect(otherRow).not.toHaveTextContent(/Expires in/)
   })
 })

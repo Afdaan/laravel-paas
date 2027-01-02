@@ -104,7 +104,7 @@ func defensiveMigrationBootstrap(db *gorm.DB) error {
 		}
 	}
 
-	// Reconcile topups provider_payment_token column size to text for Pakasir QRIS strings.
+	// Reconcile topups provider_payment_token column size to text for historical payment data.
 	if isPostgres(db) && db.Migrator().HasTable(&models.Topup{}) {
 		if err := db.Exec(`ALTER TABLE topups ALTER COLUMN provider_payment_token TYPE text`).Error; err != nil {
 			slog.Warn("Failed to alter topups provider_payment_token column type to text", "error", err)
@@ -812,10 +812,10 @@ func reconcileBillingSchema(db *gorm.DB) error {
 		if err := db.Exec("ALTER TABLE topup_packages DROP CONSTRAINT IF EXISTS chk_topup_packages_provider_currency").Error; err != nil {
 			return fmt.Errorf("drop legacy topup package provider constraint: %w", err)
 		}
-		if err := dropCheckMissingMarker(db, "topups", "chk_topups_provider_currency", "pakasir"); err != nil {
+		if err := dropCheckMissingMarker(db, "topups", "chk_topups_provider_currency", "midtrans_sandbox"); err != nil {
 			return err
 		}
-		if err := dropCheckMissingMarker(db, "payment_events", "chk_payment_events_provider", "pakasir"); err != nil {
+		if err := dropCheckMissingMarker(db, "payment_events", "chk_payment_events_provider", "midtrans_sandbox"); err != nil {
 			return err
 		}
 	}
@@ -898,7 +898,7 @@ func reconcileBillingSchema(db *gorm.DB) error {
 		{&models.TopupPackage{}, "chk_topup_packages_positive", "credits > 0 AND amount_minor > 0 AND version > 0"},
 		{&models.TopupPackage{}, "chk_topup_packages_currency", "currency IN ('IDR', 'USD')"},
 		{&models.Topup{}, "chk_topups_positive", "credits > 0 AND amount_minor > 0"},
-		{&models.Topup{}, "chk_topups_provider_currency", "provider IN ('midtrans', 'pakasir') AND currency IN ('IDR', 'USD')"},
+		{&models.Topup{}, "chk_topups_provider_currency", "provider IN ('midtrans', 'pakasir', 'duitku_sandbox', 'midtrans_sandbox') AND currency IN ('IDR', 'USD')"},
 		{&models.Topup{}, "chk_topups_status", "status IN ('pending', 'paid', 'failed', 'expired', 'partial_refund', 'refunded', 'partial_chargeback', 'chargeback')"},
 		{&models.BillableSpec{}, "chk_billable_specs_type", "type IN ('project', 'database')"},
 		{&models.BillableSpec{}, "chk_billable_specs_positive", "cpu_millicores > 0 AND memory_mb > 0 AND storage_gb > 0 AND monthly_credits > 0 AND version > 0"},
@@ -910,7 +910,7 @@ func reconcileBillingSchema(db *gorm.DB) error {
 		{&models.Invoice{}, "chk_invoices_status", "status IN ('pending', 'paid', 'payment_due', 'void')"},
 		{&models.Invoice{}, "chk_invoices_period", "period_end > period_start"},
 		{&models.InvoiceItem{}, "chk_invoice_items_credits_nonnegative", "credits >= 0"},
-		{&models.PaymentEvent{}, "chk_payment_events_provider", "provider IN ('midtrans', 'pakasir')"},
+		{&models.PaymentEvent{}, "chk_payment_events_provider", "provider IN ('midtrans', 'pakasir', 'duitku_sandbox', 'midtrans_sandbox')"},
 	}
 	for _, check := range checks {
 		if err := EnsureConstraint(db, check.model, check.name, "CHECK ("+check.rule+")"); err != nil {

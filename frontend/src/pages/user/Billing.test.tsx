@@ -1,10 +1,12 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor, fireEvent, cleanup } from '@testing-library/react'
 import { act } from 'react'
+import { toast } from 'sonner'
 import Billing from './Billing'
 import { isValidPhoneNumber } from '@/components/billing/utils'
 import { usePolling } from '@/lib/usePolling'
 import { billingAPI } from '@/services/api'
+import useAuthStore from '@/stores/authStore'
 import { translations } from '@/lib/translations'
 
 vi.mock('@/lib/usePolling', () => ({ usePolling: vi.fn() }))
@@ -102,6 +104,11 @@ vi.mock('@/lib/useTranslation', () => ({
         'billing.cancelTopup': 'Cancel',
         'billing.paymentSecurityNote': 'Payment security note',
         'billing.paymentSuccess': 'Payment confirmed! Your wallet has been credited.',
+        'billing.paymentConfirmedTitle': 'Top-up successful',
+        'billing.paymentConfirmedSandboxDesc': 'Simulated credits are for development only.',
+        'billing.paymentConfirmedLiveDesc': 'Credits have been added to your balance.',
+        'billing.creditsAdded': 'Credits added',
+        'billing.done': 'Done',
         'billing.paymentPending': 'Payment is still being processed.',
         'billing.paymentVerifyFailed': 'Failed to verify payment',
         'billing.paymentFailed': 'Payment failed or expired.',
@@ -123,7 +130,24 @@ vi.mock('@/lib/useTranslation', () => ({
         'billing.totalBill': 'Total Amount',
         'billing.openPaymentLink': 'Open Payment Link',
         'billing.checkingStatus': 'Checking...',
+        'billing.checkStatus': 'Check Status',
         'billing.checkPaymentStatus': 'Check Payment Status',
+        'billing.sandboxBadge': 'Sandbox',
+        'billing.sandboxCreditsLabel': 'simulated credits',
+        'billing.sandboxCreditsToAdd': 'Simulated credits to add',
+        'billing.sandboxCheckoutBanner': 'Sandbox mode active: payments are simulated and credits can pay for development purchases and deployments only.',
+        'billing.sandboxConfirmDescription': 'Review this sandbox checkout. Payments are simulated and credits can pay for development purchases and deployments only.',
+        'billing.sandboxCheckoutNotice': 'This is a sandbox checkout. Simulated payments add credits that can pay for development purchases and deployments only.',
+        'billing.topupUnavailableNotice': 'Top-up checkout is currently disabled for this account.',
+        'billing.sandboxPaymentSuccess': 'Sandbox payment confirmed. Simulated credits added to your wallet for development use only.',
+        'billing.topupModeChanged': 'Payment mode changed. Billing details have been refreshed. Please review and confirm again.',
+        'billing.topupPendingRecovery': 'Your checkout is still being verified. Check your top-up history or retry with the same amount.',
+        'billing.topupRejected': 'Payment gateway rejected this checkout request. Please try again.',
+        'billing.expiresIn': 'Expires in {{countdown}}',
+        'billing.deadlineWib': 'Deadline: {{deadline}}',
+        'billing.checkoutDeadlinePassed': 'Checkout deadline passed. If you already paid, check status to confirm.',
+        'billing.expiredCheckoutNotice': 'Checkout expired.',
+        'billing.expiredCheckStatusHint': 'Checkout expired. If you already paid, check status to confirm.',
         'billing.historyDescription': 'Complete transaction ledger.',
         'billing.transactionType': 'Transaction Type',
         'billing.amount': 'Amount',
@@ -213,6 +237,8 @@ describe('Billing page', () => {
     cleanup()
     vi.useRealTimers()
     vi.clearAllMocks()
+    window.sessionStorage.clear()
+    useAuthStore.setState({ user: null })
     window.history.replaceState({}, '', '/billing')
   })
 
@@ -274,10 +300,16 @@ describe('Billing page', () => {
     expect(await screen.findByDisplayValue(mockProfile.company_name)).toBeInTheDocument()
   })
 
-  it('reconciles a Pakasir top-up after payment redirect using topup_ref', async () => {
-    window.history.replaceState({}, '', '/billing?payment_return=pakasir&topup_ref=topup-abcdef0123456789abcdef0123456789')
+  it('reconciles a Duitku return once using topup_ref, strips Duitku params, and ignores URL resultCode', async () => {
+    const infoSpy = vi.spyOn(toast, 'info')
+    const successSpy = vi.spyOn(toast, 'success')
+    window.history.replaceState(
+      {},
+      '',
+      '/billing?payment_return=duitku&topup_ref=topup-duitku-123&merchantOrderId=ORD-1&resultCode=00&reference=REF-9&keep=1',
+    )
     ;(billingAPI.reconcileTopupByRef as ReturnType<typeof vi.fn>).mockResolvedValue({
-      data: { id: 42, status: 'paid' },
+      data: { id: 55, status: 'pending', sandbox: true },
     })
     ;(billingAPI.overview as ReturnType<typeof vi.fn>).mockResolvedValue({ data: mockOverview })
     ;(billingAPI.catalog as ReturnType<typeof vi.fn>).mockResolvedValue({ data: mockCatalog })
@@ -285,17 +317,1082 @@ describe('Billing page', () => {
 
     render(<Billing />)
 
+    await waitFor(() => expect(billingAPI.reconcileTopupByRef).toHaveBeenCalledTimes(1))
+    expect(billingAPI.reconcileTopupByRef).toHaveBeenCalledWith('topup-duitku-123')
+    await waitFor(() => expect(billingAPI.overview).toHaveBeenCalledTimes(1))
+    // Duitku params stripped while unrelated query params remain intact
+    expect(window.location.search).toBe('?keep=1')
+    // Backend returned pending despite URL resultCode=00 — never trust URL status or open success popup
+    expect(infoSpy).toHaveBeenCalled()
+    expect(successSpy).not.toHaveBeenCalled()
+    expect(screen.queryByText('Top-up successful')).not.toBeInTheDocument()
+    infoSpy.mockRestore()
+    successSpy.mockRestore()
+  })
+
+  it('shows server-time-adjusted Duitku countdown and WIB deadline, hides Pay at expiry (including after inactive tab), keeps Check Status for pending/expired, and allows late paid', async () => {
+    const assignMock = vi.fn()
+    const originalLocation = window.location
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { ...originalLocation, assign: assignMock },
+    })
+
+    // Client clock is 10 minutes ahead of server clock; countdown must use server_time offset.
+    const serverBaseMs = Date.parse('2026-12-30T15:00:00Z')
+    const clientBaseMs = serverBaseMs + 10 * 60 * 1000
+    vi.setSystemTime(clientBaseMs)
+
+    const duitkuPending = {
+      id: 301,
+      credits: 100,
+      amount_minor: 100000,
+      currency: 'IDR',
+      status: 'pending',
+      sandbox: true,
+      payment_url: 'https://sandbox.duitku.com/pay/301',
+      expires_at: new Date(serverBaseMs + 5 * 1000).toISOString(),
+      server_time: new Date(serverBaseMs).toISOString(),
+      created_at: new Date(serverBaseMs - 60 * 1000).toISOString(),
+    }
+    const duitkuExpired = {
+      id: 302,
+      credits: 100,
+      amount_minor: 100000,
+      currency: 'IDR',
+      status: 'expired',
+      sandbox: true,
+      expires_at: new Date(serverBaseMs - 60 * 1000).toISOString(),
+      server_time: new Date(serverBaseMs).toISOString(),
+      created_at: new Date(serverBaseMs - 3600 * 1000).toISOString(),
+    }
+    const nonDuitkuExpired = {
+      id: 303,
+      credits: 100,
+      amount_minor: 100000,
+      currency: 'IDR',
+      status: 'expired',
+      sandbox: false,
+      created_at: new Date(serverBaseMs - 7200 * 1000).toISOString(),
+    }
+
+    ;(billingAPI.overview as ReturnType<typeof vi.fn>).mockResolvedValue({
+      data: {
+        ...mockOverview,
+        wallet: { ...mockOverview.wallet, sandbox: true },
+        topups: [duitkuPending, duitkuExpired, nonDuitkuExpired],
+      },
+    })
+    ;(billingAPI.topups as ReturnType<typeof vi.fn>).mockResolvedValue({
+      data: { data: [duitkuPending, duitkuExpired, nonDuitkuExpired], total: 3 },
+    })
+    ;(billingAPI.catalog as ReturnType<typeof vi.fn>).mockResolvedValue({ data: mockCatalog })
+    ;(billingAPI.status as ReturnType<typeof vi.fn>).mockResolvedValue({ data: [] })
+    ;(billingAPI.reconcileTopup as ReturnType<typeof vi.fn>).mockResolvedValue({
+      data: { id: 301, status: 'paid', sandbox: true },
+    })
+
+    const successSpy = vi.spyOn(toast, 'success')
+    try {
+      render(<Billing />)
+
+      fireEvent.click(await screen.findByRole('tab', { name: /Top-ups/i }))
+      const pendingRow = (await screen.findByText('#topup-301')).closest('tr') as HTMLElement
+      const expiredDuitkuRow = screen.getByText('#topup-302').closest('tr') as HTMLElement
+      const expiredOtherRow = screen.getByText('#topup-303').closest('tr') as HTMLElement
+
+      // Countdown renders inside Status cell (col 3), deadline inside Date cell (col 4), Pay/Check Status in Actions cell (col 5)
+      const pendingCells = pendingRow.querySelectorAll('td')
+      expect(pendingCells).toHaveLength(6)
+      expect(pendingCells[3]).toHaveTextContent('Expires in 00:05')
+      expect(pendingCells[4]).toHaveTextContent(/Deadline:.*WIB/)
+      expect(pendingCells[4].querySelector('button')).not.toBeInTheDocument()
+      expect(pendingCells[5].querySelectorAll('button')).toHaveLength(2)
+      expect(screen.getByRole('columnheader', { name: 'Actions' })).toBeInTheDocument()
+
+      // Expired Duitku row hides Pay and Check Status while preserving Expired badge and compact WIB deadline
+      expect(expiredDuitkuRow).toHaveTextContent(/expired/i)
+      expect(expiredDuitkuRow).toHaveTextContent(/Deadline:.*WIB/)
+      expect(expiredDuitkuRow.querySelector('button')).not.toBeInTheDocument()
+
+      // Non-Duitku expired row stays unchanged (no WIB deadline, no Check Status)
+      expect(expiredOtherRow).not.toHaveTextContent(/WIB/)
+      expect(expiredOtherRow.querySelector('button[title^="Check Status"]')).not.toBeInTheDocument()
+
+      // Advance 2s and verify countdown ticks down instead of freezing on rerender
+      await act(async () => {
+        vi.advanceTimersByTime(2000)
+      })
+      expect(pendingRow).toHaveTextContent('Expires in 00:03')
+
+      // Simulate inactive tab jump past deadline and tab becoming visible again
+      vi.setSystemTime(clientBaseMs + 10_000)
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+
+      expect(pendingRow).not.toHaveTextContent('Expires in')
+      expect(pendingRow.querySelectorAll('button')).toHaveLength(1)
+      const checkBtn = pendingRow.querySelector('button[title^="Check Status"]') as HTMLButtonElement
+      expect(checkBtn).toBeInTheDocument()
+      expect(checkBtn).toHaveAttribute(
+        'title',
+        'Check Status. Checkout deadline passed. If you already paid, check status to confirm.',
+      )
+      expect(assignMock).not.toHaveBeenCalled()
+
+      // Late paid reconciliation works via Check Status
+      await act(async () => fireEvent.click(checkBtn))
+      await waitFor(() => expect(billingAPI.reconcileTopup).toHaveBeenCalledWith(301))
+      expect(successSpy).toHaveBeenCalledWith(
+        'Sandbox payment confirmed. Simulated credits added to your wallet for development use only.',
+      )
+    } finally {
+      successSpy.mockRestore()
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: originalLocation,
+      })
+    }
+  })
+
+  it('persists ambiguous checkout idempotency key in sessionStorage across reload scoped by user, package/amount, and mode, and clears on definite outcome', async () => {
+    useAuthStore.setState({
+      user: { id: 42, name: 'Buyer', email: 'buyer@example.com', role: 'user' },
+    })
+    ;(billingAPI.overview as ReturnType<typeof vi.fn>).mockResolvedValue({
+      data: { ...mockOverview, wallet: { ...mockOverview.wallet, sandbox: true } },
+    })
+    ;(billingAPI.catalog as ReturnType<typeof vi.fn>).mockResolvedValue({ data: mockCatalog })
+    ;(billingAPI.status as ReturnType<typeof vi.fn>).mockResolvedValue({ data: [] })
+    ;(billingAPI.createTopup as ReturnType<typeof vi.fn>)
+      .mockRejectedValueOnce({
+        isAxiosError: true,
+        response: { status: 502, data: {} },
+      })
+      .mockRejectedValueOnce({
+        isAxiosError: true,
+        response: { status: 422, data: { code: 'TOPUP_REJECTED' } },
+      })
+      .mockResolvedValueOnce({
+        data: { id: 401, status: 'pending', sandbox: true, payment_url: 'https://sandbox.duitku.com/pay/401' },
+      })
+
+    const assignMock = vi.fn()
+    const originalLocation = window.location
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { ...originalLocation, assign: assignMock },
+    })
+
+    try {
+      const firstMount = render(<Billing />)
+      fireEvent.click(await screen.findByRole('button', { name: /100/i }))
+      const proceed1 = await screen.findByRole('button', { name: /Proceed to Payment/i })
+      await act(async () => {
+        fireEvent.click(proceed1)
+      })
+      await waitFor(() => expect(billingAPI.createTopup).toHaveBeenCalledTimes(1))
+
+      const persistedKey = (billingAPI.createTopup as ReturnType<typeof vi.fn>).mock.calls[0][1] as string
+      const storageKey = 'runara:topup-idem:v1:u:42:pkg:1:m:sandbox'
+      expect(window.sessionStorage.getItem(storageKey)).toBe(persistedKey)
+      // Only opaque key stored — no secrets or PII
+      expect(window.sessionStorage.length).toBe(1)
+
+      // Simulate full reload (unmount + remount) with same user
+      firstMount.unmount()
+      const secondMount = render(<Billing />)
+      fireEvent.click(await screen.findByRole('button', { name: /100/i }))
+      const proceed2 = await screen.findByRole('button', { name: /Proceed to Payment/i })
+      await act(async () => {
+        fireEvent.click(proceed2)
+      })
+      await waitFor(() => expect(billingAPI.createTopup).toHaveBeenCalledTimes(2))
+
+      // Reused persisted key across reload; definite 422 clears sessionStorage
+      expect((billingAPI.createTopup as ReturnType<typeof vi.fn>).mock.calls[1][1]).toBe(persistedKey)
+      expect(window.sessionStorage.getItem(storageKey)).toBeNull()
+
+      // Different user must NOT reuse user 42 key, and missing user id writes nothing to sessionStorage
+      ;(billingAPI.createTopup as ReturnType<typeof vi.fn>).mockRejectedValueOnce({
+        isAxiosError: true,
+        response: { status: 503, data: {} },
+      })
+      secondMount.unmount()
+      useAuthStore.setState({ user: null })
+      const noUserMount = render(<Billing />)
+      fireEvent.click(await screen.findByRole('button', { name: /100/i }))
+      const proceed3 = await screen.findByRole('button', { name: /Proceed to Payment/i })
+      await act(async () => {
+        fireEvent.click(proceed3)
+      })
+      await waitFor(() => expect(billingAPI.createTopup).toHaveBeenCalledTimes(3))
+      expect(window.sessionStorage.length).toBe(0)
+      noUserMount.unmount()
+
+      // Scoped key check for custom amount across user switch
+      useAuthStore.setState({
+        user: { id: 99, name: 'Other', email: 'other@example.com', role: 'user' },
+      })
+      ;(billingAPI.createTopup as ReturnType<typeof vi.fn>).mockRejectedValueOnce({
+        isAxiosError: true,
+        response: { status: 409, data: { code: 'TOPUP_RECOVERY_REQUIRED' } },
+      })
+      render(<Billing />)
+      const customInput = await screen.findByLabelText(/Enter amount \(IDR\)/i)
+      await act(async () => {
+        fireEvent.change(customInput, { target: { value: '50000' } })
+      })
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Top up' }))
+      })
+      const proceed4 = await screen.findByRole('button', { name: /Proceed to Payment/i })
+      await act(async () => {
+        fireEvent.click(proceed4)
+      })
+      await waitFor(() => expect(billingAPI.createTopup).toHaveBeenCalledTimes(4))
+      expect(window.sessionStorage.getItem('runara:topup-idem:v1:u:99:amt:50000:m:sandbox')).toBeTruthy()
+      expect(window.sessionStorage.getItem('runara:topup-idem:v1:u:42:amt:50000:m:sandbox')).toBeNull()
+    } finally {
+      ;(billingAPI.createTopup as ReturnType<typeof vi.fn>).mockReset()
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: originalLocation,
+      })
+    }
+  })
+
+  it('prevents redirect when clicking Pay right after Duitku deadline passes before the next countdown tick', async () => {
+    const assignMock = vi.fn()
+    const originalLocation = window.location
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { ...originalLocation, assign: assignMock },
+    })
+
+    const serverBaseMs = Date.parse('2026-12-30T15:00:00Z')
+    vi.setSystemTime(serverBaseMs)
+
+    const duitkuPending = {
+      id: 304,
+      credits: 100,
+      amount_minor: 100000,
+      currency: 'IDR',
+      status: 'pending',
+      sandbox: true,
+      payment_url: 'https://sandbox.duitku.com/pay/304',
+      expires_at: new Date(serverBaseMs + 2000).toISOString(),
+      server_time: new Date(serverBaseMs).toISOString(),
+      created_at: new Date(serverBaseMs - 60 * 1000).toISOString(),
+    }
+
+    ;(billingAPI.overview as ReturnType<typeof vi.fn>).mockResolvedValue({
+      data: {
+        ...mockOverview,
+        wallet: { ...mockOverview.wallet, sandbox: true },
+        topups: [duitkuPending],
+      },
+    })
+    ;(billingAPI.topups as ReturnType<typeof vi.fn>).mockResolvedValue({
+      data: { data: [duitkuPending], total: 1 },
+    })
+    ;(billingAPI.catalog as ReturnType<typeof vi.fn>).mockResolvedValue({ data: mockCatalog })
+    ;(billingAPI.status as ReturnType<typeof vi.fn>).mockResolvedValue({ data: [] })
+
+    const infoSpy = vi.spyOn(toast, 'info')
+    try {
+      render(<Billing />)
+      fireEvent.click(await screen.findByRole('tab', { name: /Top-ups/i }))
+      const payBtn = await screen.findByRole('button', { name: /^Pay$/i })
+
+      // Move system time past deadline without firing interval tick yet
+      vi.setSystemTime(serverBaseMs + 5000)
+      await act(async () => fireEvent.click(payBtn))
+
+      expect(assignMock).not.toHaveBeenCalled()
+      expect(infoSpy).toHaveBeenCalledWith(
+        'Checkout deadline passed. If you already paid, check status to confirm.',
+      )
+    } finally {
+      infoSpy.mockRestore()
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: originalLocation,
+      })
+    }
+  })
+
+  it('shows info (not failure) toast for Duitku expired and pending-past-deadline across return, create, and manual reconcile', async () => {
+    const infoSpy = vi.spyOn(toast, 'info')
+    const errorSpy = vi.spyOn(toast, 'error')
+    const serverBaseMs = Date.parse('2026-12-30T15:00:00Z')
+    vi.setSystemTime(serverBaseMs)
+
+    try {
+      // 1. Return URL payment_return=duitku with status=expired
+      window.history.replaceState({}, '', '/billing?payment_return=duitku&topup_ref=topup-exp-1')
+      ;(billingAPI.reconcileTopupByRef as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+        data: { id: 601, status: 'expired', sandbox: true },
+      })
+      ;(billingAPI.overview as ReturnType<typeof vi.fn>).mockResolvedValue({
+        data: {
+          ...mockOverview,
+          wallet: { ...mockOverview.wallet, sandbox: true },
+          topups: [{
+            id: 602,
+            credits: 100,
+            amount_minor: 100000,
+            currency: 'IDR',
+            status: 'pending',
+            sandbox: true,
+            expires_at: new Date(serverBaseMs - 5000).toISOString(),
+            server_time: new Date(serverBaseMs).toISOString(),
+            created_at: new Date(serverBaseMs - 60_000).toISOString(),
+          }],
+        },
+      })
+      ;(billingAPI.topups as ReturnType<typeof vi.fn>).mockResolvedValue({
+        data: {
+          data: [{
+            id: 602,
+            credits: 100,
+            amount_minor: 100000,
+            currency: 'IDR',
+            status: 'pending',
+            sandbox: true,
+            expires_at: new Date(serverBaseMs - 5000).toISOString(),
+            server_time: new Date(serverBaseMs).toISOString(),
+            created_at: new Date(serverBaseMs - 60_000).toISOString(),
+          }],
+          total: 1,
+        },
+      })
+      ;(billingAPI.catalog as ReturnType<typeof vi.fn>).mockResolvedValue({ data: mockCatalog })
+      ;(billingAPI.status as ReturnType<typeof vi.fn>).mockResolvedValue({ data: [] })
+
+      render(<Billing />)
+
+      await waitFor(() => expect(billingAPI.reconcileTopupByRef).toHaveBeenCalledWith('topup-exp-1'))
+      expect(infoSpy).toHaveBeenCalledWith('Checkout expired.')
+      expect(errorSpy).not.toHaveBeenCalledWith('Payment failed or expired.')
+
+      // 2. Manual reconcile returning pending past deadline -> info checkoutDeadlinePassed
+      ;(billingAPI.reconcileTopup as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+        data: {
+          id: 602,
+          status: 'pending',
+          sandbox: true,
+          expires_at: new Date(serverBaseMs - 5000).toISOString(),
+          server_time: new Date(serverBaseMs).toISOString(),
+        },
+      })
+      fireEvent.click(await screen.findByRole('tab', { name: /Top-ups/i }))
+      const checkBtn = await screen.findByRole('button', { name: /Check Status/i })
+      await act(async () => {
+        fireEvent.click(checkBtn)
+      })
+      await waitFor(() => expect(billingAPI.reconcileTopup).toHaveBeenCalledWith(602))
+      expect(infoSpy).toHaveBeenCalledWith('Checkout deadline passed. If you already paid, check status to confirm.')
+
+      // 3. Manual reconcile returning Duitku expired -> info expiredCheckoutNotice (not error, no removed Check Status instruction)
+      ;(billingAPI.reconcileTopup as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+        data: {
+          id: 602,
+          status: 'expired',
+          sandbox: true,
+          expires_at: new Date(serverBaseMs - 5000).toISOString(),
+          server_time: new Date(serverBaseMs).toISOString(),
+        },
+      })
+      infoSpy.mockClear()
+      await act(async () => {
+        fireEvent.click(checkBtn)
+      })
+      await waitFor(() => expect(billingAPI.reconcileTopup).toHaveBeenCalledTimes(2))
+      expect(infoSpy).toHaveBeenCalledWith('Checkout expired.')
+      expect(errorSpy).not.toHaveBeenCalledWith('Payment failed or expired.')
+
+      // 4. createTopup returning Duitku expired -> info expiredCheckoutNotice (not error, no removed Check Status instruction)
+      ;(billingAPI.createTopup as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+        data: {
+          id: 603,
+          status: 'expired',
+          sandbox: true,
+          expires_at: new Date(serverBaseMs - 5000).toISOString(),
+          server_time: new Date(serverBaseMs).toISOString(),
+        },
+      })
+      infoSpy.mockClear()
+      fireEvent.click(await screen.findByRole('button', { name: /100/i }))
+      const proceedBtn = await screen.findByRole('button', { name: /Proceed to Payment/i })
+      await act(async () => {
+        fireEvent.click(proceedBtn)
+      })
+      await waitFor(() => expect(billingAPI.createTopup).toHaveBeenCalledTimes(1))
+      expect(infoSpy).toHaveBeenCalledWith('Checkout expired.')
+      expect(errorSpy).not.toHaveBeenCalledWith('Payment failed or expired.')
+    } finally {
+      infoSpy.mockRestore()
+      errorSpy.mockRestore()
+      ;(billingAPI.createTopup as ReturnType<typeof vi.fn>).mockReset()
+      ;(billingAPI.reconcileTopup as ReturnType<typeof vi.fn>).mockReset()
+      ;(billingAPI.reconcileTopupByRef as ReturnType<typeof vi.fn>).mockReset()
+    }
+  })
+
+  it('clears in-memory idempotency keys when authenticated user changes without reload', async () => {
+    useAuthStore.setState({
+      user: { id: 10, name: 'User A', email: 'a@example.com', role: 'user' },
+    })
+    ;(billingAPI.overview as ReturnType<typeof vi.fn>).mockResolvedValue({
+      data: { ...mockOverview, wallet: { ...mockOverview.wallet, sandbox: true } },
+    })
+    ;(billingAPI.catalog as ReturnType<typeof vi.fn>).mockResolvedValue({ data: mockCatalog })
+    ;(billingAPI.status as ReturnType<typeof vi.fn>).mockResolvedValue({ data: [] })
+    ;(billingAPI.createTopup as ReturnType<typeof vi.fn>)
+      .mockRejectedValueOnce({ isAxiosError: true, response: { status: 502, data: {} } })
+      .mockRejectedValueOnce({ isAxiosError: true, response: { status: 502, data: {} } })
+
+    try {
+      render(<Billing />)
+
+      // User A gets ambiguous 502 -> retains keyA in memory and sessionStorage
+      fireEvent.click(await screen.findByRole('button', { name: /100/i }))
+      const proceedA = await screen.findByRole('button', { name: /Proceed to Payment/i })
+      await act(async () => {
+        fireEvent.click(proceedA)
+      })
+      await waitFor(() => expect(billingAPI.createTopup).toHaveBeenCalledTimes(1))
+      const keyA = (billingAPI.createTopup as ReturnType<typeof vi.fn>).mock.calls[0][1] as string
+
+      // Switch authenticated user to User B in the same mounted component
+      await act(async () => {
+        useAuthStore.setState({
+          user: { id: 20, name: 'User B', email: 'b@example.com', role: 'user' },
+        })
+      })
+      await act(async () => {
+        fireEvent.click(proceedA)
+      })
+      await waitFor(() => expect(billingAPI.createTopup).toHaveBeenCalledTimes(2))
+      const keyB = (billingAPI.createTopup as ReturnType<typeof vi.fn>).mock.calls[1][1] as string
+
+      expect(keyB).not.toBe(keyA)
+      expect(window.sessionStorage.getItem('runara:topup-idem:v1:u:10:pkg:1:m:sandbox')).toBe(keyA)
+      expect(window.sessionStorage.getItem('runara:topup-idem:v1:u:20:pkg:1:m:sandbox')).toBe(keyB)
+    } finally {
+      ;(billingAPI.createTopup as ReturnType<typeof vi.fn>).mockReset()
+    }
+  })
+
+  it('retains idempotency key in memory and sessionStorage on HTTP 429 after timeout across remount for package and custom topups', async () => {
+    const errorSpy = vi.spyOn(toast, 'error')
+    useAuthStore.setState({
+      user: { id: 77, name: 'Retry User', email: 'retry@example.com', role: 'user' },
+    })
+    ;(billingAPI.overview as ReturnType<typeof vi.fn>).mockResolvedValue({
+      data: { ...mockOverview, wallet: { ...mockOverview.wallet, sandbox: true } },
+    })
+    ;(billingAPI.catalog as ReturnType<typeof vi.fn>).mockResolvedValue({ data: mockCatalog })
+    ;(billingAPI.status as ReturnType<typeof vi.fn>).mockResolvedValue({ data: [] })
+    ;(billingAPI.createTopup as ReturnType<typeof vi.fn>)
+      // Package flow: timeout -> 429 -> remount retry succeeds with same key
+      .mockRejectedValueOnce({ isAxiosError: true, code: 'ECONNABORTED' })
+      .mockRejectedValueOnce({ isAxiosError: true, response: { status: 429, data: {} } })
+      .mockResolvedValueOnce({
+        data: { id: 701, status: 'pending', sandbox: true, payment_url: 'https://sandbox.duitku.com/pay/701' },
+      })
+      // Custom flow: timeout -> 429 -> remount retry succeeds with same key
+      .mockRejectedValueOnce({ isAxiosError: true, code: 'ETIMEDOUT' })
+      .mockRejectedValueOnce({ isAxiosError: true, response: { status: 429, data: {} } })
+      .mockResolvedValueOnce({
+        data: { id: 702, status: 'pending', sandbox: true, payment_url: 'https://sandbox.duitku.com/pay/702' },
+      })
+
+    const assignMock = vi.fn()
+    const originalLocation = window.location
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { ...originalLocation, assign: assignMock },
+    })
+
+    try {
+      // Package checkout
+      const pkgMount1 = render(<Billing />)
+      fireEvent.click(await screen.findByRole('button', { name: /100/i }))
+      const pkgProceed = await screen.findByRole('button', { name: /Proceed to Payment/i })
+      await act(async () => {
+        fireEvent.click(pkgProceed)
+      })
+      await waitFor(() => expect(billingAPI.createTopup).toHaveBeenCalledTimes(1))
+      const pkgKey = (billingAPI.createTopup as ReturnType<typeof vi.fn>).mock.calls[0][1] as string
+      const pkgStorageKey = 'runara:topup-idem:v1:u:77:pkg:1:m:sandbox'
+      expect(window.sessionStorage.getItem(pkgStorageKey)).toBe(pkgKey)
+
+      // Retry hits HTTP 429 -> same key kept in memory and sessionStorage, existing error toast shown
+      await act(async () => {
+        fireEvent.click(pkgProceed)
+      })
+      await waitFor(() => expect(billingAPI.createTopup).toHaveBeenCalledTimes(2))
+      expect((billingAPI.createTopup as ReturnType<typeof vi.fn>).mock.calls[1][1]).toBe(pkgKey)
+      expect(window.sessionStorage.getItem(pkgStorageKey)).toBe(pkgKey)
+      expect(errorSpy).toHaveBeenCalledWith('billing.topupStartFailed')
+
+      // Remount (reload) and retry -> reuses same package key, clears storage after redirect
+      pkgMount1.unmount()
+      const pkgMount2 = render(<Billing />)
+      fireEvent.click(await screen.findByRole('button', { name: /100/i }))
+      const pkgProceed2 = await screen.findByRole('button', { name: /Proceed to Payment/i })
+      await act(async () => {
+        fireEvent.click(pkgProceed2)
+      })
+      await waitFor(() => expect(billingAPI.createTopup).toHaveBeenCalledTimes(3))
+      expect((billingAPI.createTopup as ReturnType<typeof vi.fn>).mock.calls[2][1]).toBe(pkgKey)
+      expect(window.sessionStorage.getItem(pkgStorageKey)).toBeNull()
+      pkgMount2.unmount()
+
+      // Custom amount checkout
+      const customMount1 = render(<Billing />)
+      const customInput1 = await screen.findByLabelText(/Enter amount \(IDR\)/i)
+      await act(async () => {
+        fireEvent.change(customInput1, { target: { value: '50000' } })
+      })
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Top up' }))
+      })
+      const customProceed1 = await screen.findByRole('button', { name: /Proceed to Payment/i })
+      await act(async () => {
+        fireEvent.click(customProceed1)
+      })
+      await waitFor(() => expect(billingAPI.createTopup).toHaveBeenCalledTimes(4))
+      const customKey = (billingAPI.createTopup as ReturnType<typeof vi.fn>).mock.calls[3][1] as string
+      const customStorageKey = 'runara:topup-idem:v1:u:77:amt:50000:m:sandbox'
+      expect(window.sessionStorage.getItem(customStorageKey)).toBe(customKey)
+
+      // Retry hits HTTP 429 -> same key kept in memory and sessionStorage
+      await act(async () => {
+        fireEvent.click(customProceed1)
+      })
+      await waitFor(() => expect(billingAPI.createTopup).toHaveBeenCalledTimes(5))
+      expect((billingAPI.createTopup as ReturnType<typeof vi.fn>).mock.calls[4][1]).toBe(customKey)
+      expect(window.sessionStorage.getItem(customStorageKey)).toBe(customKey)
+
+      // Remount (reload) and retry -> reuses same custom key, clears storage after redirect
+      customMount1.unmount()
+      render(<Billing />)
+      const customInput2 = await screen.findByLabelText(/Enter amount \(IDR\)/i)
+      await act(async () => {
+        fireEvent.change(customInput2, { target: { value: '50000' } })
+      })
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Top up' }))
+      })
+      const customProceed2 = await screen.findByRole('button', { name: /Proceed to Payment/i })
+      await act(async () => {
+        fireEvent.click(customProceed2)
+      })
+      await waitFor(() => expect(billingAPI.createTopup).toHaveBeenCalledTimes(6))
+      expect((billingAPI.createTopup as ReturnType<typeof vi.fn>).mock.calls[5][1]).toBe(customKey)
+      expect(window.sessionStorage.getItem(customStorageKey)).toBeNull()
+    } finally {
+      errorSpy.mockRestore()
+      ;(billingAPI.createTopup as ReturnType<typeof vi.fn>).mockReset()
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: originalLocation,
+      })
+    }
+  })
+
+  it('omits top-up Actions column when displayed rows are only paid or expired', async () => {
+    const paidTopup = {
+      id: 305,
+      credits: 100,
+      amount_minor: 100000,
+      currency: 'IDR',
+      status: 'paid',
+      sandbox: true,
+      paid_at: '2026-12-30T15:05:00Z',
+      created_at: '2026-12-30T15:00:00Z',
+    }
+    const expiredDuitkuTopup = {
+      id: 306,
+      credits: 10,
+      amount_minor: 10000,
+      currency: 'IDR',
+      status: 'expired',
+      sandbox: true,
+      expires_at: '2026-12-31T06:18:00Z',
+      server_time: '2026-12-31T06:20:00Z',
+      created_at: '2026-12-31T05:18:00Z',
+    }
+    ;(billingAPI.overview as ReturnType<typeof vi.fn>).mockResolvedValue({
+      data: {
+        ...mockOverview,
+        wallet: { ...mockOverview.wallet, sandbox: true },
+        topups: [paidTopup, expiredDuitkuTopup],
+      },
+    })
+    ;(billingAPI.topups as ReturnType<typeof vi.fn>).mockResolvedValue({
+      data: { data: [paidTopup, expiredDuitkuTopup], total: 2 },
+    })
+    ;(billingAPI.catalog as ReturnType<typeof vi.fn>).mockResolvedValue({ data: mockCatalog })
+    ;(billingAPI.status as ReturnType<typeof vi.fn>).mockResolvedValue({ data: [] })
+
+    render(<Billing />)
+    fireEvent.click(await screen.findByRole('tab', { name: /Top-ups/i }))
+    const paidRow = (await screen.findByText('#topup-305')).closest('tr') as HTMLElement
+    const expiredRow = screen.getByText('#topup-306').closest('tr') as HTMLElement
+    expect(paidRow.querySelectorAll('td')).toHaveLength(5)
+    expect(expiredRow.querySelectorAll('td')).toHaveLength(5)
+    expect(expiredRow).toHaveTextContent(/expired/i)
+    expect(expiredRow).toHaveTextContent(/Deadline:.*WIB/)
+    expect(expiredRow.querySelector('button')).not.toBeInTheDocument()
+    expect(screen.queryByRole('columnheader', { name: 'Actions' })).not.toBeInTheDocument()
+  })
+
+  it('uses unified spendable wallet balance in development sandbox mode without separate sandbox balance card', async () => {
+    const sandboxTopup = {
+      id: 77,
+      credits: 50,
+      amount_minor: 50000,
+      currency: 'IDR',
+      status: 'pending',
+      sandbox: true,
+      payment_url: 'https://sandbox.duitku.com/topup/77',
+      created_at: '2026-08-01T00:00:00Z',
+    }
+    ;(billingAPI.overview as ReturnType<typeof vi.fn>).mockResolvedValue({
+      data: {
+        ...mockOverview,
+        wallet: {
+          ...mockOverview.wallet,
+          balance_credits: 250,
+          sandbox: true,
+        },
+        topups: [sandboxTopup],
+      },
+    })
+    ;(billingAPI.topups as ReturnType<typeof vi.fn>).mockResolvedValue({
+      data: { data: [sandboxTopup], total: 1 },
+    })
+    ;(billingAPI.catalog as ReturnType<typeof vi.fn>).mockResolvedValue({ data: mockCatalog })
+    ;(billingAPI.status as ReturnType<typeof vi.fn>).mockResolvedValue({ data: [] })
+    ;(billingAPI.reconcileTopup as ReturnType<typeof vi.fn>).mockResolvedValue({
+      data: { id: 77, status: 'pending', sandbox: true },
+    })
+
+    render(<Billing />)
+
+    expect(await screen.findByText(/Sandbox mode active: payments are simulated/i)).toBeInTheDocument()
+    expect(screen.queryByText('Sandbox Balance')).not.toBeInTheDocument()
+    expect(screen.getByTitle('250 Credits')).toBeInTheDocument()
+
+    // Open checkout confirmation before redirecting — must explain development-only usage and progress unified wallet balance
+    fireEvent.click(screen.getByRole('button', { name: /100/i }))
+    expect(await screen.findByText(/Review this sandbox checkout/i)).toBeInTheDocument()
+    expect(screen.getByText(/Simulated credits to add/i)).toBeInTheDocument()
+    expect(screen.getByText(/This is a sandbox checkout/i)).toBeInTheDocument()
+    expect(screen.getByText('Wallet Balance')).toBeInTheDocument()
+    expect(screen.getByText('350 credits')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Cancel/i }))
+
+    // Switch to Top-ups tab to inspect sandbox topup badge & trigger manual pending recheck
+    fireEvent.click(screen.getByRole('tab', { name: /Top-ups/i }))
+    expect(await screen.findByText('Sandbox')).toBeInTheDocument()
+    expect(screen.getByText(/\+50 simulated credits/i)).toBeInTheDocument()
+    const recheckBtn = screen.getByRole('button', { name: /Check Status/i })
+    await act(async () => fireEvent.click(recheckBtn))
+    await waitFor(() => expect(billingAPI.reconcileTopup).toHaveBeenCalledTimes(1))
+    expect(billingAPI.reconcileTopup).toHaveBeenCalledWith(77)
+  }, 15_000)
+
+  it('opens hosted checkout for pending sandbox payment_url without QR modal or 5s polling', async () => {
+    const assignMock = vi.fn()
+    const originalLocation = window.location
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { ...originalLocation, assign: assignMock },
+    })
+
+    const sandboxTopup = {
+      id: 88,
+      credits: 100,
+      amount_minor: 100000,
+      currency: 'IDR',
+      status: 'pending',
+      sandbox: true,
+      payment_token: '00020101021226680016ID.CO.SHOPEE.WWW',
+      payment_url: 'https://sandbox.duitku.com/topup/88',
+      created_at: '2026-08-01T00:00:00Z',
+    }
+    ;(billingAPI.overview as ReturnType<typeof vi.fn>).mockResolvedValue({
+      data: {
+        ...mockOverview,
+        wallet: { ...mockOverview.wallet, sandbox: true },
+        topups: [sandboxTopup],
+      },
+    })
+    ;(billingAPI.topups as ReturnType<typeof vi.fn>).mockResolvedValue({
+      data: { data: [sandboxTopup], total: 1 },
+    })
+    ;(billingAPI.catalog as ReturnType<typeof vi.fn>).mockResolvedValue({ data: mockCatalog })
+    ;(billingAPI.status as ReturnType<typeof vi.fn>).mockResolvedValue({ data: [] })
+
+    try {
+      render(<Billing />)
+
+      fireEvent.click(await screen.findByRole('tab', { name: /Top-ups/i }))
+      const payBtn = await screen.findByRole('button', { name: /^Pay$/i })
+      fireEvent.click(payBtn)
+
+      expect(assignMock).toHaveBeenCalledWith('https://sandbox.duitku.com/topup/88')
+      expect(screen.queryByText('Top-up Payment')).not.toBeInTheDocument()
+      expect(screen.queryByText('Scan QRIS via Mobile Banking / E-Wallet')).not.toBeInTheDocument()
+
+      // Advance well past 5s modal polling interval — zero automatic reconcileTopup calls should occur
+      await act(async () => {
+        vi.advanceTimersByTime(15_000)
+      })
+      expect(billingAPI.reconcileTopup).not.toHaveBeenCalled()
+    } finally {
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: originalLocation,
+      })
+    }
+  })
+
+  it('redirects sandbox createTopup via payment_url even if payment_token starts with 000201 without opening QR modal', async () => {
+    const assignMock = vi.fn()
+    const originalLocation = window.location
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { ...originalLocation, assign: assignMock },
+    })
+
+    ;(billingAPI.overview as ReturnType<typeof vi.fn>).mockResolvedValue({
+      data: {
+        ...mockOverview,
+        wallet: { ...mockOverview.wallet, sandbox: true },
+      },
+    })
+    ;(billingAPI.catalog as ReturnType<typeof vi.fn>).mockResolvedValue({ data: mockCatalog })
+    ;(billingAPI.status as ReturnType<typeof vi.fn>).mockResolvedValue({ data: [] })
+    ;(billingAPI.createTopup as ReturnType<typeof vi.fn>).mockResolvedValue({
+      data: {
+        id: 89,
+        credits: 100,
+        amount_minor: 100000,
+        currency: 'IDR',
+        status: 'pending',
+        sandbox: true,
+        payment_token: '00020101021226680016ID.CO.SHOPEE.WWW',
+        payment_url: 'https://sandbox.duitku.com/pay/89',
+      },
+    })
+
+    try {
+      render(<Billing />)
+
+      fireEvent.click(await screen.findByRole('button', { name: /100/i }))
+      fireEvent.click(await screen.findByRole('button', { name: /Proceed to Payment/i }))
+
+      await waitFor(() => expect(assignMock).toHaveBeenCalledWith('https://sandbox.duitku.com/pay/89'))
+      expect(billingAPI.createTopup).toHaveBeenCalledWith(1, expect.any(String), undefined, true)
+      expect(screen.queryByText('Top-up Payment')).not.toBeInTheDocument()
+      expect(screen.queryByText('Scan QRIS via Mobile Banking / E-Wallet')).not.toBeInTheDocument()
+
+      await act(async () => {
+        vi.advanceTimersByTime(15_000)
+      })
+      expect(billingAPI.reconcileTopup).not.toHaveBeenCalled()
+    } finally {
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: originalLocation,
+      })
+    }
+  })
+
+  it('reloads billing and releases key on 409 TOPUP_MODE_CHANGED before next confirmation', async () => {
+    const infoSpy = vi.spyOn(toast, 'info')
+    ;(billingAPI.overview as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce({
+        data: { ...mockOverview, wallet: { ...mockOverview.wallet, sandbox: true } },
+      })
+      .mockResolvedValue({ data: mockOverview })
+    ;(billingAPI.catalog as ReturnType<typeof vi.fn>).mockResolvedValue({ data: mockCatalog })
+    ;(billingAPI.status as ReturnType<typeof vi.fn>).mockResolvedValue({ data: [] })
+    ;(billingAPI.createTopup as ReturnType<typeof vi.fn>)
+      .mockRejectedValueOnce({
+        isAxiosError: true,
+        response: { status: 409, data: { code: 'TOPUP_MODE_CHANGED' } },
+      })
+      .mockResolvedValueOnce({
+        data: { id: 91, status: 'pending', payment_url: 'https://app.midtrans.com/pay/91' },
+      })
+
+    render(<Billing />)
+
+    fireEvent.click(await screen.findByRole('button', { name: /100/i }))
+    fireEvent.click(await screen.findByRole('button', { name: /Proceed to Payment/i }))
+
+    await waitFor(() => expect(billingAPI.createTopup).toHaveBeenCalledTimes(1))
+    expect(billingAPI.createTopup).toHaveBeenCalledWith(1, expect.any(String), undefined, true)
+    await waitFor(() => expect(billingAPI.overview).toHaveBeenCalledTimes(2))
+    expect(screen.queryByText('Confirm Credit Purchase')).not.toBeInTheDocument()
+    expect(infoSpy).toHaveBeenCalledWith(
+      'Payment mode changed. Billing details have been refreshed. Please review and confirm again.',
+    )
+
+    // Reopen confirmation after reload — must pass expectedSandbox=false and a fresh key
+    const firstKey = (billingAPI.createTopup as ReturnType<typeof vi.fn>).mock.calls[0][1]
+    const assignMock = vi.fn()
+    const originalLocation = window.location
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { ...originalLocation, assign: assignMock },
+    })
+    try {
+      fireEvent.click(screen.getByRole('button', { name: /100/i }))
+      fireEvent.click(await screen.findByRole('button', { name: /Proceed to Payment/i }))
+
+      await waitFor(() => expect(billingAPI.createTopup).toHaveBeenCalledTimes(2))
+      const secondCall = (billingAPI.createTopup as ReturnType<typeof vi.fn>).mock.calls[1]
+      expect(secondCall[1]).not.toBe(firstKey)
+      expect(secondCall[3]).toBe(false)
+    } finally {
+      Object.defineProperty(window, 'location', { configurable: true, value: originalLocation })
+      infoSpy.mockRestore()
+    }
+  })
+
+  it('retains key on 409 TOPUP_RECOVERY_REQUIRED and all 5xx (500/502/504), releases on 422 TOPUP_REJECTED, and prevents stale custom amount key reuse', async () => {
+    ;(billingAPI.overview as ReturnType<typeof vi.fn>).mockResolvedValue({
+      data: { ...mockOverview, wallet: { ...mockOverview.wallet, sandbox: true } },
+    })
+    ;(billingAPI.catalog as ReturnType<typeof vi.fn>).mockResolvedValue({ data: mockCatalog })
+    ;(billingAPI.status as ReturnType<typeof vi.fn>).mockResolvedValue({ data: [] })
+    ;(billingAPI.createTopup as ReturnType<typeof vi.fn>)
+      .mockRejectedValueOnce({
+        isAxiosError: true,
+        response: { status: 409, data: { code: 'TOPUP_RECOVERY_REQUIRED' } },
+      })
+      .mockRejectedValueOnce({
+        isAxiosError: true,
+        response: { status: 500, data: {} },
+      })
+      .mockRejectedValueOnce({
+        isAxiosError: true,
+        response: { status: 504, data: {} },
+      })
+      .mockRejectedValueOnce({
+        isAxiosError: true,
+        response: { status: 422, data: { code: 'TOPUP_REJECTED' } },
+      })
+      .mockResolvedValueOnce({
+        data: { id: 92, status: 'pending', sandbox: true },
+      })
+
+    render(<Billing />)
+
+    const customInput = await screen.findByLabelText(/Enter amount \(IDR\)/i)
+    await act(async () => {
+      fireEvent.change(customInput, { target: { value: '50000' } })
+    })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Top up' }))
+    })
+
+    const proceedBtn = await screen.findByRole('button', { name: /Proceed to Payment/i })
+    // 1st attempt: 409 TOPUP_RECOVERY_REQUIRED -> retain key & reload history
+    await act(async () => fireEvent.click(proceedBtn))
+    await waitFor(() => expect(billingAPI.createTopup).toHaveBeenCalledTimes(1))
+    const key1 = (billingAPI.createTopup as ReturnType<typeof vi.fn>).mock.calls[0][1]
+    expect((billingAPI.createTopup as ReturnType<typeof vi.fn>).mock.calls[0]).toEqual([0, key1, 50000, true])
+
+    // 2nd attempt same amount: 500 -> retains key1
+    await act(async () => fireEvent.click(proceedBtn))
+    await waitFor(() => expect(billingAPI.createTopup).toHaveBeenCalledTimes(2))
+    expect((billingAPI.createTopup as ReturnType<typeof vi.fn>).mock.calls[1][1]).toBe(key1)
+
+    // 3rd attempt same amount: 504 -> retains key1
+    await act(async () => fireEvent.click(proceedBtn))
+    await waitFor(() => expect(billingAPI.createTopup).toHaveBeenCalledTimes(3))
+    expect((billingAPI.createTopup as ReturnType<typeof vi.fn>).mock.calls[2][1]).toBe(key1)
+
+    // 4th attempt same amount: 422 TOPUP_REJECTED -> uses key1, then releases key
+    await act(async () => fireEvent.click(proceedBtn))
+    await waitFor(() => expect(billingAPI.createTopup).toHaveBeenCalledTimes(4))
+    expect((billingAPI.createTopup as ReturnType<typeof vi.fn>).mock.calls[3][1]).toBe(key1)
+
+    // 5th attempt same amount after definite rejection -> gets fresh key2; pending sandbox without URL keeps key2 & closes modal
+    await act(async () => fireEvent.click(proceedBtn))
+    await waitFor(() => expect(billingAPI.createTopup).toHaveBeenCalledTimes(5))
+    const key2 = (billingAPI.createTopup as ReturnType<typeof vi.fn>).mock.calls[4][1]
+    expect(key2).not.toBe(key1)
+    await waitFor(() => expect(screen.queryByText('Confirm Credit Purchase')).not.toBeInTheDocument())
+
+    // Changing custom amount to 60000 must NOT reuse key2
+    ;(billingAPI.createTopup as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      data: { id: 93, status: 'pending', sandbox: true },
+    })
+    await act(async () => {
+      fireEvent.change(customInput, { target: { value: '60000' } })
+    })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Top up' }))
+    })
+    await act(async () => {
+      fireEvent.click(await screen.findByRole('button', { name: /Proceed to Payment/i }))
+    })
+
+    await waitFor(() => expect(billingAPI.createTopup).toHaveBeenCalledTimes(6))
+    const key3 = (billingAPI.createTopup as ReturnType<typeof vi.fn>).mock.calls[5][1]
+    expect(key3).not.toBe(key2)
+    expect((billingAPI.createTopup as ReturnType<typeof vi.fn>).mock.calls[5]).toEqual([0, key3, 60000, true])
+  })
+
+  it('closes open sandbox confirmation when overview reload switches to live mode so user must re-confirm', async () => {
+    const infoSpy = vi.spyOn(toast, 'info')
+    ;(billingAPI.overview as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce({
+        data: { ...mockOverview, wallet: { ...mockOverview.wallet, sandbox: true } },
+      })
+      .mockResolvedValueOnce({
+        data: { ...mockOverview, wallet: { ...mockOverview.wallet } },
+      })
+    ;(billingAPI.catalog as ReturnType<typeof vi.fn>).mockResolvedValue({ data: mockCatalog })
+    ;(billingAPI.status as ReturnType<typeof vi.fn>).mockResolvedValue({ data: [] })
+
+    render(<Billing />)
+
+    // Open confirmation dialog in sandbox mode
+    const pkgButton = await screen.findByRole('button', { name: /100/i })
+    fireEvent.click(pkgButton)
+    expect(await screen.findByText(/Review this sandbox checkout/i)).toBeInTheDocument()
+
+    // Simulate background overview reload (via usePolling) transitioning account from sandbox to live
+    const pollCalls = (usePolling as ReturnType<typeof vi.fn>).mock.calls
+    const latestPollCallback = pollCalls[pollCalls.length - 1]?.[0] as (() => void) | undefined
+    expect(latestPollCallback).toBeTypeOf('function')
+    await act(async () => {
+      latestPollCallback?.()
+    })
+
+    await waitFor(() => {
+      expect(screen.queryByText('Confirm Credit Purchase')).not.toBeInTheDocument()
+    })
+    expect(billingAPI.createTopup).not.toHaveBeenCalled()
+    expect(infoSpy).toHaveBeenCalledWith(
+      'Payment mode changed. Billing details have been refreshed. Please review and confirm again.',
+    )
+    infoSpy.mockRestore()
+  })
+
+  it('disables checkout and explains when wallet.topup_enabled is false, and supports Midtrans sandbox hosted redirect & return', async () => {
+    ;(billingAPI.overview as ReturnType<typeof vi.fn>).mockResolvedValue({
+      data: {
+        ...mockOverview,
+        wallet: {
+          ...mockOverview.wallet,
+          topup_enabled: false,
+        },
+      },
+    })
+    ;(billingAPI.catalog as ReturnType<typeof vi.fn>).mockResolvedValue({ data: mockCatalog })
+    ;(billingAPI.status as ReturnType<typeof vi.fn>).mockResolvedValue({ data: [] })
+
+    const { unmount } = render(<Billing />)
+
+    expect(await screen.findByText('Top-up checkout is currently disabled for this account.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /100/i })).toBeDisabled()
+    expect(screen.getByLabelText(/Enter amount \(IDR\)/i)).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Top up' })).toBeDisabled()
+    unmount()
+
+    // Midtrans sandbox return cleans Midtrans params and reconciles once without trusting URL transaction_status
+    const infoSpy = vi.spyOn(toast, 'info')
+    const successSpy = vi.spyOn(toast, 'success')
+    window.history.replaceState(
+      {},
+      '',
+      '/billing?payment_return=midtrans&topup_ref=topup-midtrans-sb-1&order_id=ORD-9&status_code=200&transaction_status=settlement',
+    )
+    ;(billingAPI.reconcileTopupByRef as ReturnType<typeof vi.fn>).mockResolvedValue({
+      data: { id: 95, status: 'pending', sandbox: true, payment_url: 'https://app.sandbox.midtrans.com/snap/v4/redirection/tok' },
+    })
+    ;(billingAPI.overview as ReturnType<typeof vi.fn>).mockResolvedValue({
+      data: { ...mockOverview, wallet: { ...mockOverview.wallet, sandbox: true, topup_enabled: true } },
+    })
+
+    render(<Billing />)
+
+    await waitFor(() => expect(billingAPI.reconcileTopupByRef).toHaveBeenCalledWith('topup-midtrans-sb-1'))
+    expect(billingAPI.reconcileTopupByRef).toHaveBeenCalledTimes(1)
+    expect(window.location.search).toBe('')
+    expect(infoSpy).toHaveBeenCalled()
+    expect(successSpy).not.toHaveBeenCalled()
+    infoSpy.mockRestore()
+    successSpy.mockRestore()
+  })
+
+  it('reconciles a Duitku top-up after payment redirect using topup_ref and shows a single dismissible success dialog without duplicate toast', async () => {
+    const successSpy = vi.spyOn(toast, 'success')
+    window.history.replaceState({}, '', '/billing?payment_return=duitku&topup_ref=topup-abcdef0123456789abcdef0123456789')
+    ;(billingAPI.reconcileTopupByRef as ReturnType<typeof vi.fn>).mockResolvedValue({
+      data: {
+        id: 42,
+        status: 'paid',
+        sandbox: true,
+        credits: 100,
+        amount_minor: 100000,
+        currency: 'IDR',
+      },
+    })
+    ;(billingAPI.overview as ReturnType<typeof vi.fn>).mockResolvedValue({ data: mockOverview })
+    ;(billingAPI.catalog as ReturnType<typeof vi.fn>).mockResolvedValue({ data: mockCatalog })
+    ;(billingAPI.status as ReturnType<typeof vi.fn>).mockResolvedValue({ data: [] })
+
+    const { unmount } = render(<Billing />)
+
     await waitFor(() =>
       expect(billingAPI.reconcileTopupByRef).toHaveBeenCalledWith('topup-abcdef0123456789abcdef0123456789'),
     )
+    expect(billingAPI.reconcileTopupByRef).toHaveBeenCalledTimes(1)
     await waitFor(() => expect(billingAPI.overview).toHaveBeenCalledTimes(1))
     expect(window.location.search).toBe('')
+
+    expect(await screen.findByText('Top-up successful')).toBeInTheDocument()
+    const dialog = screen.getByRole('dialog')
+    expect(dialog).toHaveTextContent('Sandbox')
+    expect(dialog).toHaveTextContent('Simulated credits are for development only.')
+    expect(dialog).toHaveTextContent('+100 simulated credits')
+    expect(dialog).toHaveTextContent(/IDR\s*100[,.]000/)
+    expect(dialog.querySelector('[data-slot="dialog-close"]')).not.toBeInTheDocument()
+    expect(successSpy).not.toHaveBeenCalled()
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    })
+    await waitFor(() => expect(screen.queryByText('Top-up successful')).not.toBeInTheDocument())
+
+    // Simulated refresh after URL params were stripped must not re-reconcile or reopen dialog
+    unmount()
+    render(<Billing />)
+    await waitFor(() => expect(billingAPI.overview).toHaveBeenCalledTimes(2))
+    expect(billingAPI.reconcileTopupByRef).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText('Top-up successful')).not.toBeInTheDocument()
+
+    successSpy.mockRestore()
   })
 
-  it('reconciles a legacy Pakasir top-up after payment redirect with topup_id', async () => {
-    window.history.replaceState({}, '', '/billing?payment_return=pakasir&topup_id=42')
+  it('reconciles a Duitku top-up return with topup_id fallback once', async () => {
+    window.history.replaceState({}, '', '/billing?payment_return=duitku&topup_id=42')
     ;(billingAPI.reconcileTopup as ReturnType<typeof vi.fn>).mockResolvedValue({
-      data: { id: 42, status: 'paid' },
+      data: { id: 42, status: 'paid', sandbox: true },
     })
     ;(billingAPI.overview as ReturnType<typeof vi.fn>).mockResolvedValue({ data: mockOverview })
     ;(billingAPI.catalog as ReturnType<typeof vi.fn>).mockResolvedValue({ data: mockCatalog })
@@ -304,6 +1401,7 @@ describe('Billing page', () => {
     render(<Billing />)
 
     await waitFor(() => expect(billingAPI.reconcileTopup).toHaveBeenCalledWith(42))
+    expect(billingAPI.reconcileTopup).toHaveBeenCalledTimes(1)
     await waitFor(() => expect(billingAPI.overview).toHaveBeenCalledTimes(1))
     expect(window.location.search).toBe('')
   })
@@ -583,7 +1681,7 @@ describe('Billing page', () => {
     ;(billingAPI.catalog as ReturnType<typeof vi.fn>).mockResolvedValue({ data: mockCatalog })
     ;(billingAPI.status as ReturnType<typeof vi.fn>).mockResolvedValue({ data: [] })
     ;(billingAPI.createTopup as ReturnType<typeof vi.fn>).mockResolvedValue({
-      data: { id: 99, payment_url: 'https://checkout.pakasir.com/pay/test' },
+      data: { id: 99, payment_url: 'https://sandbox.duitku.com/pay/test' },
     })
 
     render(<Billing />)
@@ -603,7 +1701,7 @@ describe('Billing page', () => {
     const proceedButton = screen.getByRole('button', { name: /Proceed to Payment/i })
     await act(async () => fireEvent.click(proceedButton))
 
-    await waitFor(() => expect(billingAPI.createTopup).toHaveBeenCalledWith(0, expect.any(String), 50000))
+    await waitFor(() => expect(billingAPI.createTopup).toHaveBeenCalledWith(0, expect.any(String), 50000, false))
   })
 
   it('derives custom credit conversion accurately when active package rate is not Rp 1,000', async () => {
@@ -617,7 +1715,7 @@ describe('Billing page', () => {
     ;(billingAPI.catalog as ReturnType<typeof vi.fn>).mockResolvedValue({ data: customRateCatalog })
     ;(billingAPI.status as ReturnType<typeof vi.fn>).mockResolvedValue({ data: [] })
     ;(billingAPI.createTopup as ReturnType<typeof vi.fn>).mockResolvedValue({
-      data: { id: 101, payment_url: 'https://checkout.pakasir.com/pay/test' },
+      data: { id: 101, payment_url: 'https://sandbox.duitku.com/pay/test' },
     })
 
     render(<Billing />)
@@ -640,7 +1738,7 @@ describe('Billing page', () => {
     const proceedButton = screen.getByRole('button', { name: /Proceed to Payment/i })
     await act(async () => fireEvent.click(proceedButton))
 
-    await waitFor(() => expect(billingAPI.createTopup).toHaveBeenCalledWith(0, expect.any(String), 50000))
+    await waitFor(() => expect(billingAPI.createTopup).toHaveBeenCalledWith(0, expect.any(String), 50000, false))
   })
 
   it('enables Rp 10,000 and confirms 6 credits with active Rp 1,500 rate, and keeps Rp 10,500 disabled', async () => {
@@ -654,7 +1752,7 @@ describe('Billing page', () => {
     ;(billingAPI.catalog as ReturnType<typeof vi.fn>).mockResolvedValue({ data: rate1500Catalog })
     ;(billingAPI.status as ReturnType<typeof vi.fn>).mockResolvedValue({ data: [] })
     ;(billingAPI.createTopup as ReturnType<typeof vi.fn>).mockResolvedValue({
-      data: { id: 103, payment_url: 'https://checkout.pakasir.com/pay/test' },
+      data: { id: 103, payment_url: 'https://sandbox.duitku.com/pay/test' },
     })
 
     render(<Billing />)
@@ -686,7 +1784,7 @@ describe('Billing page', () => {
     const proceedButton = screen.getByRole('button', { name: /Proceed to Payment/i })
     await act(async () => fireEvent.click(proceedButton))
 
-    await waitFor(() => expect(billingAPI.createTopup).toHaveBeenCalledWith(0, expect.any(String), 10000))
+    await waitFor(() => expect(billingAPI.createTopup).toHaveBeenCalledWith(0, expect.any(String), 10000, false))
   })
 
   it('confirms top-up without making unsupported zero-fee guarantees before checkout', async () => {
@@ -1277,7 +2375,7 @@ describe('Billing page', () => {
           currency: 'IDR',
           status: 'pending',
           payment_token: '00020101021226590014ID.LINKAJA.WWW0118936009180000000000020300051450001083100012345678905204581253033605802ID5911LARAVELPAAS6007JAKARTA61051219062070703A016304ABCD',
-          payment_url: 'https://app.pakasir.com/pay/52',
+          payment_url: 'https://sandbox.duitku.com/pay/52',
           created_at: '2026-08-25T00:00:00Z',
         },
       ],
@@ -1389,7 +2487,7 @@ describe('Billing page', () => {
         currency: 'IDR',
         status: 'pending',
         payment_token: '00020101021226590014ID.LINKAJA.WWW0118936009180000000000020300051450001083100012345678905204581253033605802ID5911LARAVELPAAS6007JAKARTA61051219062070703A016304ABCD',
-        payment_url: 'https://app.pakasir.com/pay/77',
+        payment_url: 'https://sandbox.duitku.com/pay/77',
         created_at: '2026-08-28T00:00:00Z',
       },
       {
@@ -1601,7 +2699,7 @@ describe('Billing page', () => {
             currency: 'IDR',
             credits: 50,
             status: 'paid',
-            provider: 'pakasir',
+            provider: 'duitku_sandbox',
             provider_order_id: 'topup-99',
             created_at: '2026-08-01T00:00:00Z',
           },

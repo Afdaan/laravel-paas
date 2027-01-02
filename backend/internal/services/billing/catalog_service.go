@@ -152,6 +152,8 @@ type WalletLedgerEntryView struct {
 }
 
 type WalletView struct {
+	TopupEnabled   bool                    `json:"topup_enabled"`
+	Sandbox        bool                    `json:"sandbox"`
 	BalanceCredits int64                   `json:"balance_credits"`
 	LedgerEntries  []WalletLedgerEntryView `json:"ledger_entries"`
 }
@@ -182,6 +184,7 @@ type InvoiceView struct {
 }
 
 type TopupHistoryView struct {
+	Sandbox      bool               `json:"sandbox,omitempty"`
 	ID           uint               `json:"id"`
 	Credits      int64              `json:"credits"`
 	AmountMinor  int64              `json:"amount_minor"`
@@ -189,6 +192,8 @@ type TopupHistoryView struct {
 	Status       models.TopupStatus `json:"status"`
 	PaymentToken string             `json:"payment_token,omitempty"`
 	PaymentURL   string             `json:"payment_url,omitempty"`
+	ExpiresAt    *time.Time         `json:"expires_at,omitempty"`
+	ServerTime   *time.Time         `json:"server_time,omitempty"`
 	PaidAt       *time.Time         `json:"paid_at,omitempty"`
 	CreatedAt    time.Time          `json:"created_at"`
 }
@@ -355,19 +360,7 @@ func (s *CatalogService) GetOwnBillingOverview(ctx context.Context, userID uint)
 		return OwnBillingOverview{}, fmt.Errorf("list own topups: %w", err)
 	}
 	for _, topup := range topups {
-		view := TopupHistoryView{
-			ID:          topup.ID,
-			Credits:     topup.Credits,
-			AmountMinor: topup.AmountMinor,
-			Currency:    topup.Currency,
-			Status:      topup.Status,
-			PaidAt:      topup.PaidAt,
-			CreatedAt:   topup.CreatedAt,
-		}
-		if topup.Status == models.TopupStatusPending {
-			view.PaymentToken = topup.ProviderPaymentToken
-			view.PaymentURL = topup.ProviderPaymentURL
-		}
+		view := s.userTopupHistoryView(userID, topup)
 		overview.Topups = append(overview.Topups, view)
 	}
 	resources, err := s.listOwnBillableResources(ctx, userID)
@@ -778,20 +771,8 @@ func (s *CatalogService) UpdateDefaultPaymentProvider(ctx context.Context, audit
 	if !validAuditContext(audit) {
 		return ErrInvalidCatalogInput
 	}
-	switch input.Provider {
-	case models.BillingProviderPakasir:
-		if s.cfg != nil && !s.cfg.PakasirEnabled {
-			return fmt.Errorf("%w: cannot switch to Pakasir because PAKASIR_ENABLED=false", ErrInvalidCatalogInput)
-		}
-		if s.cfg != nil && (s.cfg.PakasirProjectSlug == "" || s.cfg.PakasirAPIKey == "") {
-			return fmt.Errorf("%w: Pakasir credentials incomplete", ErrInvalidCatalogInput)
-		}
-	case models.BillingProviderMidtrans:
-		if s.cfg != nil && (s.cfg.MidtransServerKey == "" || s.cfg.MidtransMerchantID == "") {
-			return fmt.Errorf("%w: Midtrans credentials incomplete", ErrInvalidCatalogInput)
-		}
-	default:
-		return fmt.Errorf("%w: invalid provider %q", ErrInvalidCatalogInput, input.Provider)
+	if input.Provider != models.BillingProviderDisabled && (s.cfg == nil || !s.cfg.BillingEnabled || !s.cfg.PaymentReady(input.Provider)) {
+		return fmt.Errorf("%w: payment gateway or mode unavailable", ErrInvalidCatalogInput)
 	}
 
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -949,6 +930,15 @@ func (s *CatalogService) GetWalletView(ctx context.Context, userID uint) (Wallet
 		return WalletView{}, fmt.Errorf("list wallet ledger entries: %w", err)
 	}
 	view := WalletView{BalanceCredits: wallet.BalanceCredits, LedgerEntries: make([]WalletLedgerEntryView, 0, len(entries))}
+	view.Sandbox = s.cfg != nil && s.cfg.AppEnv == "development"
+	if s.cfg != nil && s.cfg.BillingEnabled {
+		var row models.Setting
+		err := s.db.WithContext(ctx).Where("setting_key = ?", models.SettingDefaultPaymentProvider).Take(&row).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return WalletView{}, err
+		}
+		view.TopupEnabled = s.cfg.CanTopup(models.NormalizePaymentProvider(row.Value), userID)
+	}
 	for _, entry := range entries {
 		view.LedgerEntries = append(view.LedgerEntries, WalletLedgerEntryView{
 			Type:          entry.Type,
@@ -970,6 +960,7 @@ type ListAdminInvoicesFilter struct {
 }
 
 type ListAdminTopupsFilter struct {
+	Mode   string
 	Search string
 	Status string
 }
@@ -1193,6 +1184,15 @@ func (s *CatalogService) ListAdminTopups(ctx context.Context, page, limit int, f
 		Joins("JOIN users ON users.id = wallets.user_id")
 	if len(filter) > 0 {
 		status := strings.TrimSpace(filter[0].Status)
+		switch filter[0].Mode {
+		case "", "all":
+		case "sandbox":
+			query = query.Where("topups.provider IN ?", []string{models.BillingProviderDuitku, models.BillingProviderMidtransSandbox})
+		case "production":
+			query = query.Where("topups.provider NOT IN ?", []string{models.BillingProviderDuitku, models.BillingProviderMidtransSandbox})
+		default:
+			return AdminCollection[AdminTopupView]{}, ErrInvalidCatalogInput
+		}
 		if !isValidTopupFilterStatus(status) {
 			return AdminCollection[AdminTopupView]{}, ErrInvalidCatalogInput
 		}
@@ -1350,19 +1350,7 @@ func (s *CatalogService) ListUserTopups(ctx context.Context, userID uint, page, 
 
 	result := AdminCollection[TopupHistoryView]{Data: make([]TopupHistoryView, 0, len(topups)), Page: page, Limit: limit, Total: total}
 	for _, topup := range topups {
-		view := TopupHistoryView{
-			ID:          topup.ID,
-			Credits:     topup.Credits,
-			AmountMinor: topup.AmountMinor,
-			Currency:    topup.Currency,
-			Status:      topup.Status,
-			PaidAt:      topup.PaidAt,
-			CreatedAt:   topup.CreatedAt,
-		}
-		if topup.Status == models.TopupStatusPending {
-			view.PaymentToken = topup.ProviderPaymentToken
-			view.PaymentURL = topup.ProviderPaymentURL
-		}
+		view := s.userTopupHistoryView(userID, topup)
 		result.Data = append(result.Data, view)
 	}
 	return result, nil
@@ -1435,7 +1423,21 @@ func invoiceViewFromModel(invoice models.Invoice) InvoiceView {
 }
 
 func topupHistoryViewFromModel(topup models.Topup) TopupHistoryView {
-	return TopupHistoryView{ID: topup.ID, Credits: topup.Credits, AmountMinor: topup.AmountMinor, Currency: topup.Currency, Status: topup.Status, PaidAt: topup.PaidAt, CreatedAt: topup.CreatedAt}
+	expires, now := checkoutTimes(topup, time.Now())
+	return TopupHistoryView{ExpiresAt: expires, ServerTime: now,
+		ID: topup.ID, Credits: topup.Credits, AmountMinor: topup.AmountMinor,
+		Currency: topup.Currency, Status: topup.Status, PaidAt: topup.PaidAt, CreatedAt: topup.CreatedAt,
+		Sandbox: models.SandboxProvider(topup.Provider),
+	}
+}
+
+func (s *CatalogService) userTopupHistoryView(userID uint, topup models.Topup) TopupHistoryView {
+	history := topupHistoryViewFromModel(topup)
+	if s.cfg.CanTopup(topup.Provider, userID) {
+		checkout := topupView(topup)
+		history.PaymentToken, history.PaymentURL = checkout.PaymentToken, checkout.PaymentURL
+	}
+	return history
 }
 
 func (s *CatalogService) validateContext(ctx context.Context) error {

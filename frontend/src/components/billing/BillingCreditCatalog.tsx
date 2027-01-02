@@ -36,6 +36,10 @@ export const BillingCreditCatalog = memo(function BillingCreditCatalog({
   handleInitiateCustomTopup,
 }: BillingCreditCatalogProps) {
   const { t, language, formatNumber, formatCredits, formatMoney } = useBillingFormatters()
+  const isSandboxEnvironment =
+    overview.status === 'success' && Boolean(overview.data.wallet.sandbox)
+  const isTopupDisabled =
+    overview.status === 'success' && overview.data.wallet.topup_enabled === false
 
   return (
     <Card className="overflow-hidden border-border/60 shadow-xs transition-colors hover:border-border/80">
@@ -114,10 +118,19 @@ export const BillingCreditCatalog = memo(function BillingCreditCatalog({
                   {t('billing.addCredits')}
                 </h3>
                 <p className="mt-0.5 max-w-2xl text-xs leading-relaxed text-muted-foreground">{t('billing.addCreditsDescription')}</p>
+                {isTopupDisabled ? (
+                  <p className="mt-2 rounded-lg border border-border/70 bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+                    {t('billing.topupUnavailableNotice')}
+                  </p>
+                ) : isSandboxEnvironment ? (
+                  <p className="mt-2 rounded-lg border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+                    {t('billing.sandboxCheckoutBanner')}
+                  </p>
+                ) : null}
               </div>
             </div>
 
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className={cn('grid gap-3 sm:grid-cols-2 lg:grid-cols-4', isTopupDisabled && 'opacity-50')}>
               {packages.status === 'loading' &&
                 Array.from({ length: 4 }).map((_, index) => <Skeleton key={index} className="h-36 rounded-xl" />)}
               {packages.status === 'error' && (
@@ -134,7 +147,7 @@ export const BillingCreditCatalog = memo(function BillingCreditCatalog({
                         'group relative flex flex-col rounded-lg border p-5 text-left transition-colors duration-150 active:scale-[0.98] disabled:pointer-events-none disabled:opacity-60',
                         isPopular ? 'border-foreground bg-card' : 'border-border/60 bg-card hover:border-border'
                       )}
-                      disabled={topupPackageID !== null}
+                      disabled={isTopupDisabled || topupPackageID !== null}
                       onClick={() => handleInitiatePackageTopup(pkg)}
                     >
                       {isPopular && (
@@ -166,7 +179,7 @@ export const BillingCreditCatalog = memo(function BillingCreditCatalog({
             </div>
 
             {/* Custom Amount Box */}
-            <div className="mt-5 rounded-xl border border-border/60 bg-muted/20 p-4">
+            <div className={cn('mt-5 rounded-xl border border-border/60 bg-muted/20 p-4', isTopupDisabled && 'opacity-50')}>
               <label htmlFor="custom-amount" className="mb-2.5 flex items-center gap-2 text-xs font-semibold text-foreground">
                 <Coins className="size-3.5 text-muted-foreground" />
                 {t('billing.customTopupLabel')}
@@ -182,7 +195,7 @@ export const BillingCreditCatalog = memo(function BillingCreditCatalog({
                     className="pl-9 text-xs tabular-nums h-9"
                     value={customAmount}
                     onChange={handleCustomAmountChange}
-                    disabled={topupPackageID !== null}
+                    disabled={isTopupDisabled || topupPackageID !== null}
                   />
                 </div>
                 {customAmountNum > 0 && customValid && (
@@ -192,7 +205,7 @@ export const BillingCreditCatalog = memo(function BillingCreditCatalog({
                 )}
                 <Button
                   size="sm"
-                  disabled={!customValid || topupPackageID !== null}
+                  disabled={isTopupDisabled || !customValid || topupPackageID !== null}
                   onClick={handleInitiateCustomTopup}
                   className="shrink-0 h-9 px-4 text-xs font-medium"
                 >

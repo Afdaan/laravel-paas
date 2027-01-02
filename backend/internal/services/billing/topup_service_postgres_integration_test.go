@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/laravel-paas/backend/internal/services/billing/duitku"
 	"github.com/laravel-paas/shared/config"
 	"github.com/laravel-paas/shared/models"
 )
@@ -26,6 +27,7 @@ func TestTopupServicePostgresConcurrentWebhookCreditsOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	service := NewTopupService(db, NewWalletService(db), topupIntegrationConfig(), &fakeMidtransGateway{})
+	useTestProvider(t, service, models.BillingProviderMidtrans)
 	view, err := service.Create(context.Background(), user.ID, fmt.Sprintf("postgres-webhook-%d", credits), TopupInput{PackageID: pkg.ID})
 	if err != nil {
 		t.Fatal(err)
@@ -57,6 +59,7 @@ func TestTopupServicePostgresRejectsProviderTransactionIDMutationAfterCredit(t *
 		t.Fatal(err)
 	}
 	service := NewTopupService(db, NewWalletService(db), topupIntegrationConfig(), &fakeMidtransGateway{})
+	useTestProvider(t, service, models.BillingProviderMidtrans)
 	view, err := service.Create(context.Background(), user.ID, fmt.Sprintf("postgres-transaction-identity-%d", credits), TopupInput{PackageID: pkg.ID})
 	if err != nil {
 		t.Fatal(err)
@@ -90,6 +93,7 @@ func TestTopupServicePostgresConcurrentReplayAndWebhook(t *testing.T) {
 		t.Fatal(err)
 	}
 	service := NewTopupService(db, NewWalletService(db), topupIntegrationConfig(), &fakeMidtransGateway{})
+	useTestProvider(t, service, models.BillingProviderMidtrans)
 	key := fmt.Sprintf("postgres-replay-%d", credits)
 	view, err := service.Create(context.Background(), user.ID, key, TopupInput{PackageID: pkg.ID})
 	if err != nil {
@@ -115,7 +119,7 @@ func TestTopupServicePostgresConcurrentReplayAndWebhook(t *testing.T) {
 }
 
 func topupIntegrationConfig() *config.Config {
-	return &config.Config{BillingEnabled: true, BillingTopupEnabled: true, BillingTopupProvider: models.BillingProviderMidtrans, MidtransServerKey: "server-key", MidtransMerchantID: "merchant-id"}
+	return &config.Config{BillingEnabled: true, AppEnv: "production", MidtransServerKey: "server-key", MidtransMerchantID: "merchant-id"}
 }
 
 func TestTopupServicePostgresConcurrentIdenticalCreate(t *testing.T) {
@@ -127,6 +131,7 @@ func TestTopupServicePostgresConcurrentIdenticalCreate(t *testing.T) {
 		t.Fatal(err)
 	}
 	service := NewTopupService(db, NewWalletService(db), topupIntegrationConfig(), &fakeMidtransGateway{})
+	useTestProvider(t, service, models.BillingProviderMidtrans)
 	key := fmt.Sprintf("postgres-create-%d", credits)
 	for _, err := range runConcurrentCalls(t, []func() error{
 		func() error {
@@ -160,6 +165,7 @@ func TestTopupServicePostgresConcurrentCreateWaitsForSlowProvider(t *testing.T) 
 	release := make(chan struct{})
 	gateway.createRelease = release
 	service := NewTopupService(db, NewWalletService(db), topupIntegrationConfig(), gateway)
+	useTestProvider(t, service, models.BillingProviderMidtrans)
 	key := fmt.Sprintf("postgres-slow-provider-%d", credits)
 
 	type result struct {
@@ -208,6 +214,7 @@ func TestTopupServicePostgresCompetingPaidAndRefundTransitions(t *testing.T) {
 	}
 	gateway := &fakeMidtransGateway{}
 	service := NewTopupService(db, NewWalletService(db), topupIntegrationConfig(), gateway)
+	useTestProvider(t, service, models.BillingProviderMidtrans)
 	view, err := service.Create(context.Background(), user.ID, fmt.Sprintf("postgres-transition-%d", credits), TopupInput{PackageID: pkg.ID})
 	if err != nil {
 		t.Fatal(err)
@@ -260,6 +267,7 @@ func TestTopupServicePostgresRollsBackLedgerWhenStatusUpdateFails(t *testing.T) 
 		t.Fatal(err)
 	}
 	service := NewTopupService(db, NewWalletService(db), topupIntegrationConfig(), &fakeMidtransGateway{})
+	useTestProvider(t, service, models.BillingProviderMidtrans)
 	view, err := service.Create(context.Background(), user.ID, fmt.Sprintf("postgres-rollback-%d", credits), TopupInput{PackageID: pkg.ID})
 	if err != nil {
 		t.Fatal(err)
@@ -300,6 +308,7 @@ func TestTopupServicePostgresReconcileTerminalAfterTokenStorageFailure(t *testin
 	}
 	gateway := &fakeMidtransGateway{}
 	service := NewTopupService(db, NewWalletService(db), topupIntegrationConfig(), gateway)
+	useTestProvider(t, service, models.BillingProviderMidtrans)
 	key := fmt.Sprintf("postgres-terminal-recovery-%d", credits)
 	functionName := fmt.Sprintf("reject_payment_token_%d", credits)
 	triggerName := fmt.Sprintf("reject_payment_token_trigger_%d", credits)
@@ -361,6 +370,7 @@ func TestTopupServicePostgresReversalCreatesAndSettlesPaymentDueEvidence(t *test
 	}
 	gateway := &fakeMidtransGateway{}
 	service := NewTopupService(db, NewWalletService(db), topupIntegrationConfig(), gateway)
+	useTestProvider(t, service, models.BillingProviderMidtrans)
 	view, err := service.Create(context.Background(), user.ID, fmt.Sprintf("postgres-reversal-%d", credits), TopupInput{PackageID: pkg.ID})
 	if err != nil {
 		t.Fatal(err)
@@ -443,6 +453,7 @@ func TestTopupServicePostgresPartialRefundReversesCreditsProportionallyOnce(t *t
 		t.Fatal(err)
 	}
 	service := NewTopupService(db, NewWalletService(db), topupIntegrationConfig(), &fakeMidtransGateway{})
+	useTestProvider(t, service, models.BillingProviderMidtrans)
 	view, err := service.Create(context.Background(), user.ID, fmt.Sprintf("postgres-partial-refund-%d", amount), TopupInput{PackageID: pkg.ID})
 	if err != nil {
 		t.Fatal(err)
@@ -487,6 +498,7 @@ func TestTopupServicePostgresReconcileByProviderOrderID(t *testing.T) {
 	}
 	gateway := &fakeMidtransGateway{}
 	service := NewTopupService(db, NewWalletService(db), topupIntegrationConfig(), gateway)
+	useTestProvider(t, service, models.BillingProviderMidtrans)
 	view, err := service.Create(context.Background(), user.ID, fmt.Sprintf("postgres-reconcile-ref-%d", credits), TopupInput{PackageID: pkg.ID})
 	if err != nil {
 		t.Fatal(err)
@@ -521,14 +533,31 @@ func TestTopupServicePostgresConcurrentCreateSharesPersistedRandomReference(t *t
 	}
 	gateway := &fakeMidtransGateway{}
 	service := NewTopupService(db, NewWalletService(db), topupIntegrationConfig(), gateway)
+	useTestProvider(t, service, models.BillingProviderMidtrans)
 	key := fmt.Sprintf("postgres-concurrent-create-%d", credits)
 
 	views := make([]TopupView, 4)
 	errs := runConcurrentCalls(t, []func() error{
-		func() error { var err error; views[0], err = service.Create(context.Background(), user.ID, key, TopupInput{PackageID: pkg.ID}); return err },
-		func() error { var err error; views[1], err = service.Create(context.Background(), user.ID, key, TopupInput{PackageID: pkg.ID}); return err },
-		func() error { var err error; views[2], err = service.Create(context.Background(), user.ID, key, TopupInput{PackageID: pkg.ID}); return err },
-		func() error { var err error; views[3], err = service.Create(context.Background(), user.ID, key, TopupInput{PackageID: pkg.ID}); return err },
+		func() error {
+			var err error
+			views[0], err = service.Create(context.Background(), user.ID, key, TopupInput{PackageID: pkg.ID})
+			return err
+		},
+		func() error {
+			var err error
+			views[1], err = service.Create(context.Background(), user.ID, key, TopupInput{PackageID: pkg.ID})
+			return err
+		},
+		func() error {
+			var err error
+			views[2], err = service.Create(context.Background(), user.ID, key, TopupInput{PackageID: pkg.ID})
+			return err
+		},
+		func() error {
+			var err error
+			views[3], err = service.Create(context.Background(), user.ID, key, TopupInput{PackageID: pkg.ID})
+			return err
+		},
 	})
 	for i, err := range errs {
 		if err != nil {
@@ -560,6 +589,7 @@ func TestTopupServicePostgresConcurrentPendingCapEnforced(t *testing.T) {
 	}
 	gateway := &fakeMidtransGateway{}
 	service := NewTopupService(db, NewWalletService(db), topupIntegrationConfig(), gateway)
+	useTestProvider(t, service, models.BillingProviderMidtrans)
 
 	numRequests := 15
 	funcs := make([]func() error, numRequests)
@@ -627,6 +657,7 @@ func TestInvoiceServicePostgresConcurrentReversalVsManualSettlement(t *testing.T
 		t.Fatal(err)
 	}
 	topupService := NewTopupService(db, walletService, topupIntegrationConfig(), &fakeMidtransGateway{})
+	useTestProvider(t, topupService, models.BillingProviderMidtrans)
 	view, err := topupService.Create(context.Background(), user.ID, fmt.Sprintf("init-topup-%d", credits), TopupInput{PackageID: pkg.ID})
 	if err != nil {
 		t.Fatal(err)
@@ -1022,6 +1053,7 @@ func TestTopupServicePostgresConcurrentCreateRetryVsWebhookSettlement(t *testing
 	}
 	gateway := &fakeMidtransGateway{}
 	service := NewTopupService(db, NewWalletService(db), topupIntegrationConfig(), gateway)
+	useTestProvider(t, service, models.BillingProviderMidtrans)
 	key := fmt.Sprintf("postgres-concurrent-create-webhook-%d", credits)
 
 	view, err := service.Create(context.Background(), user.ID, key, TopupInput{PackageID: pkg.ID})
@@ -1203,6 +1235,7 @@ func TestTopupServicePostgresCrossWalletReversalIndependence(t *testing.T) {
 
 	gateway := &fakeMidtransGateway{}
 	service := NewTopupService(db, walletService, topupIntegrationConfig(), gateway)
+	useTestProvider(t, service, models.BillingProviderMidtrans)
 
 	// User 2 creates a topup
 	view2, err := service.Create(context.Background(), user2.ID, fmt.Sprintf("pg-user2-topup-%d", credits), TopupInput{PackageID: pkg.ID})
@@ -1252,4 +1285,73 @@ func TestTopupServicePostgresCrossWalletReversalIndependence(t *testing.T) {
 	}
 
 	assertTopupState(t, db, user2.ID, topup2.ID, models.TopupStatusRefunded, 0, 2)
+}
+
+func TestDuitkuPostgresConcurrentSandboxSettlement(t *testing.T) {
+	db := walletPostgresTestDB(t)
+	user := createPostgresWalletTestUser(t, db)
+	cfg := &config.Config{BillingEnabled: true, DuitkuMerchantCode: "test", DuitkuAPIKey: "test", AppEnv: "development", FrontendURL: "https://example.com"}
+	service := NewTopupService(db, nil, cfg, nil)
+	ctx := context.Background()
+	wallet, err := service.wallets.GetOrCreateWallet(ctx, user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	orderID, err := generateTopupProviderOrderID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := "D" + orderID
+	order := models.Topup{WalletID: wallet.ID, ClientIdempotencyKey: orderID, Provider: models.BillingProviderDuitku, ProviderOrderID: orderID, ProviderTransactionID: &ref, ProviderRequestState: providerRequestReady, ProviderPaymentToken: ref, Currency: models.BillingCurrencyIDR, AmountMinor: 10000, Credits: 10, Status: models.TopupStatusPending}
+	if err := db.Create(&order).Error; err != nil {
+		t.Fatal(err)
+	}
+	settle := func() error {
+		return service.settleDuitku(ctx, orderID, ref, 10000, models.TopupStatusPaid, "callback")
+	}
+	service.duitkuGateway = &sandboxCheckout{status: duitku.Status{OrderID: orderID, Reference: ref, Amount: order.AmountMinor, StatusCode: "00"}}
+	reconcile := func() error { _, err := service.Reconcile(ctx, user.ID, order.ID); return err }
+	expire := func() error { return service.RecoverStaleTopups(ctx, time.Now().Add(66*time.Minute)) }
+	for _, err := range runConcurrentCalls(t, []func() error{settle, expire, settle, expire, reconcile}) {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	var after models.Wallet
+	if err := db.First(&after, wallet.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if after.BalanceCredits != wallet.BalanceCredits+10 {
+		t.Fatalf("unexpected balances: %+v", after)
+	}
+	assertTopupState(t, db, user.ID, order.ID, models.TopupStatusPaid, wallet.BalanceCredits+10, 1)
+}
+
+func TestMidtransPostgresSandboxSettlement(t *testing.T) {
+	db := walletPostgresTestDB(t)
+	user := createPostgresWalletTestUser(t, db)
+	cfg := topupIntegrationConfig()
+	cfg.MidtransServerKey = "SB-server-key"
+	cfg.AppEnv = "development"
+	g := &fakeMidtransGateway{createResponseSet: true, createResponse: MidtransPaymentResponse{Token: "token", RedirectURL: "https://app.sandbox.midtrans.com/snap/v2/vtweb/token"}}
+	s := NewTopupService(db, nil, cfg, g)
+	useTestProvider(t, s, models.BillingProviderMidtransSandbox)
+	ctx := context.Background()
+	v, err := s.Create(ctx, user.ID, "sandbox", TopupInput{AmountMinor: 10000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var order models.Topup
+	if err = db.First(&order, v.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	paid := signedNotificationForAmount(order.ProviderOrderID, "settlement", "accept", "transaction-"+order.ProviderOrderID, order.AmountMinor)
+	paid = signSandbox(paid)
+	settle := func() error { return s.ProcessNotification(ctx, paid) }
+	for _, err := range runConcurrentCalls(t, []func() error{settle, settle, settle}) {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertTopupState(t, db, user.ID, v.ID, models.TopupStatusPaid, v.Credits, 1)
 }

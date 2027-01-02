@@ -1103,17 +1103,27 @@ const (
 )
 
 const (
-	BillingCurrencyIDR      = "IDR"
-	BillingCurrencyUSD      = "USD"
-	BillingProviderMidtrans = "midtrans"
-	BillingProviderPakasir  = "pakasir"
+	BillingCurrencyIDR             = "IDR"
+	BillingCurrencyUSD             = "USD"
+	BillingProviderMidtransSandbox = "midtrans_sandbox"
+	BillingProviderMidtrans        = "midtrans"
+	BillingProviderDisabled        = "disabled"
+	BillingProviderDuitku          = "duitku_sandbox"
 )
+
+func SandboxProvider(provider string) bool {
+	return provider == BillingProviderMidtransSandbox || provider == BillingProviderDuitku
+}
 
 // NormalizePaymentProvider returns normalized provider name or empty string if unsupported.
 func NormalizePaymentProvider(provider string) string {
 	switch strings.ToLower(strings.TrimSpace(provider)) {
-	case BillingProviderPakasir:
-		return BillingProviderPakasir
+	case BillingProviderDisabled:
+		return BillingProviderDisabled
+	case BillingProviderMidtransSandbox:
+		return BillingProviderMidtransSandbox
+	case BillingProviderDuitku:
+		return BillingProviderDuitku
 	case BillingProviderMidtrans:
 		return BillingProviderMidtrans
 	default:
@@ -1237,6 +1247,7 @@ type Topup struct {
 	Currency              string        `gorm:"size:3;not null" json:"currency"`
 	Credits               int64         `gorm:"not null" json:"credits"`
 	Status                TopupStatus   `gorm:"size:20;not null;default:pending" json:"status"`
+	ExpiresAt             *time.Time    `json:"expires_at,omitempty"`
 	PaidAt                *time.Time    `json:"paid_at,omitempty"`
 	CreatedAt             time.Time     `json:"created_at"`
 	UpdatedAt             time.Time     `json:"updated_at"`

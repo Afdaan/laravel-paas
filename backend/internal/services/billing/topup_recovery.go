@@ -17,6 +17,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/laravel-paas/backend/internal/services/billing/duitku"
+	"github.com/laravel-paas/shared/config"
 	"github.com/laravel-paas/shared/models"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -40,10 +42,18 @@ func (s *TopupService) RecoverStaleTopups(ctx context.Context, now time.Time) er
 	if err := s.validatePaymentProcessing(ctx); err != nil {
 		return err
 	}
+	if s.cfg.DuitkuReady() {
+		if err := expireDuitkuCheckouts(s.db.WithContext(ctx), now, 0); err != nil {
+			return err
+		}
+	}
+	if !s.cfg.PaymentReady(s.midtransProvider()) {
+		return nil
+	}
 	var topupIDs []uint
 	if err := s.db.WithContext(ctx).Model(&models.Topup{}).
-		Where("status = ? AND provider_request_state = ? AND provider_payment_token = ? AND updated_at <= ?",
-			models.TopupStatusPending, providerRequestCreating, "", now.UTC().Add(-staleTopupRecoveryThreshold)).
+		Where("provider = ?", s.midtransProvider()).Where("status = ? AND provider_request_state = ? AND provider_payment_token = ? AND updated_at <= ?",
+		models.TopupStatusPending, providerRequestCreating, "", now.UTC().Add(-staleTopupRecoveryThreshold)).
 		Order("id ASC").Limit(50).
 		Pluck("id", &topupIDs).Error; err != nil {
 		return fmt.Errorf("list stale topups: %w", err)
@@ -65,21 +75,16 @@ func (s *TopupService) recoverStaleTopup(ctx context.Context, topupID uint) erro
 		}
 		return fmt.Errorf("load stale topup: %w", err)
 	}
+	if topup.Provider != s.midtransProvider() || !s.cfg.PaymentReady(topup.Provider) {
+		return ErrTopupDisabled
+	}
 	if err := s.recoverPaymentRequest(ctx, &topup); err != nil {
 		return err
 	}
 	if err := s.db.WithContext(ctx).First(&topup, topupID).Error; err != nil {
 		return fmt.Errorf("reload recovered topup: %w", err)
 	}
-	if topup.Provider == models.BillingProviderPakasir {
-		if s.pakasirGateway != nil {
-			detail, err := s.pakasirGateway.GetTransactionDetail(ctx, topup.ProviderOrderID, topup.AmountMinor)
-			if err == nil && detail.OrderID != "" {
-				_ = s.ProcessPakasirWebhook(ctx, detail.OrderID, detail.Amount, detail.Status)
-			}
-		}
-		return nil
-	} else if s.gateway != nil {
+	if s.gateway != nil {
 		notification, err := s.gateway.GetTransactionStatus(ctx, topup.ProviderOrderID)
 		if err != nil {
 			return err
@@ -111,6 +116,9 @@ func (s *TopupService) ensurePaymentRequest(ctx context.Context, topup *models.T
 			return err
 		}
 		if !claimed {
+			if topup.Provider == models.BillingProviderDuitku {
+				return nil
+			}
 			ready, err := s.waitForPaymentRequest(ctx, topup)
 			if err != nil || ready {
 				return err
@@ -121,50 +129,26 @@ func (s *TopupService) ensurePaymentRequest(ctx context.Context, topup *models.T
 	}
 
 	var paymentToken, paymentURL string
-	if topup.Provider == models.BillingProviderPakasir {
-		if s.pakasirGateway == nil {
-			if cleanupErr := s.resetPaymentRequestAfterProviderFailure(ctx, topup); cleanupErr != nil {
-				return errors.Join(ErrPaymentProvider, cleanupErr)
-			}
-			return ErrPaymentProvider
+	if topup.Provider == models.BillingProviderDuitku {
+		var user models.User
+		if err := s.db.WithContext(ctx).Select("users.email").Joins("JOIN wallets ON wallets.user_id = users.id").Where("wallets.id = ?", topup.WalletID).First(&user).Error; err != nil {
+			return errors.Join(err, s.resetPaymentRequestAfterProviderFailure(ctx, topup))
 		}
-		res, err := s.pakasirGateway.CreateTransaction(ctx, topup.ProviderOrderID, topup.AmountMinor, "qris")
-		if err != nil {
-			if cleanupErr := s.resetPaymentRequestAfterProviderFailure(ctx, topup); cleanupErr != nil {
-				return errors.Join(err, fmt.Errorf("%w: reset checkout request: %v", ErrTopupRecoveryRequired, cleanupErr))
+		origin, _ := config.NormalizeOrigin(s.cfg.FrontendURL)
+		invoice, err := s.duitkuGateway.CreateInvoice(ctx, topup.ProviderOrderID, topup.AmountMinor, user.Email, origin+"/api/webhooks/duitku", origin+"/billing?payment_return=duitku&topup_ref="+url.QueryEscape(topup.ProviderOrderID))
+		if errors.Is(err, duitku.ErrRejected) {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			defer cancel()
+			res := unconfirmedDuitku(s.db.WithContext(cleanup)).Where("id = ?", topup.ID).Updates(map[string]any{"status": models.TopupStatusFailed, "provider_request_state": providerRequestTerminal})
+			if res.Error != nil || res.RowsAffected != 1 {
+				return errors.Join(ErrTopupRecoveryRequired, res.Error)
 			}
 			return err
 		}
-		paymentToken = res.PaymentNumber
-		paymentURL = sanitizePakasirPaymentURL(res.PaymentNumber)
-		if paymentURL == "" {
-			slug := ""
-			if s.cfg != nil {
-				slug = s.cfg.PakasirProjectSlug
-			}
-			if slug == "" {
-				slug = "runara"
-			}
-			redirectURL := ""
-			redirectPath := fmt.Sprintf("/billing?payment_return=pakasir&topup_ref=%s", url.QueryEscape(topup.ProviderOrderID))
-			if s.cfg != nil {
-				if s.cfg.FrontendURL != "" {
-					redirectURL = strings.TrimRight(s.cfg.FrontendURL, "/") + redirectPath
-				} else if s.cfg.BaseDomain != "" {
-					redirectURL = "https://" + strings.TrimRight(s.cfg.BaseDomain, "/") + redirectPath
-				}
-			}
-			paymentURL = fmt.Sprintf("https://app.pakasir.com/pay/%s/%d?order_id=%s&qris_only=1", slug, topup.AmountMinor, url.QueryEscape(topup.ProviderOrderID))
-			if redirectURL != "" {
-				paymentURL += "&redirect=" + url.QueryEscape(redirectURL)
-			}
+		if err != nil || !duitku.ValidPaymentURL(invoice.PaymentURL, invoice.Reference) {
+			return errors.Join(ErrTopupRecoveryRequired, err)
 		}
-		if paymentURL == "" {
-			if cleanupErr := s.resetPaymentRequestAfterProviderFailure(ctx, topup); cleanupErr != nil {
-				return errors.Join(ErrPaymentProvider, cleanupErr)
-			}
-			return ErrPaymentProvider
-		}
+		paymentToken, paymentURL = invoice.Reference, invoice.PaymentURL
 	} else {
 		finishURL := ""
 		if s.cfg != nil {
@@ -173,6 +157,9 @@ func (s *TopupService) ensurePaymentRequest(ctx context.Context, topup *models.T
 			} else if s.cfg.BaseDomain != "" {
 				finishURL = "https://" + strings.TrimRight(s.cfg.BaseDomain, "/") + "/billing"
 			}
+		}
+		if finishURL != "" {
+			finishURL += "?payment_return=midtrans&topup_ref=" + url.QueryEscape(topup.ProviderOrderID)
 		}
 		payment, err := s.gateway.CreatePayment(ctx, MidtransPaymentRequest{
 			OrderID:        topup.ProviderOrderID,
@@ -187,7 +174,7 @@ func (s *TopupService) ensurePaymentRequest(ctx context.Context, topup *models.T
 			}
 			return err
 		}
-		if err := validatePaymentResponse(payment); err != nil {
+		if err := validatePaymentResponse(payment, topup.Provider); err != nil {
 			if cleanupErr := s.resetPaymentRequestAfterProviderFailure(ctx, topup); cleanupErr != nil {
 				return errors.Join(err, fmt.Errorf("%w: reset checkout request: %v", ErrTopupRecoveryRequired, cleanupErr))
 			}
@@ -207,7 +194,14 @@ func (s *TopupService) ensurePaymentRequest(ctx context.Context, topup *models.T
 		if topup.ProviderRequestState != providerRequestCreating {
 			return ErrTopupRecoveryRequired
 		}
-		if err := tx.Model(topup).Updates(map[string]any{"provider_payment_token": paymentToken, "provider_payment_url": paymentURL, "provider_request_state": providerRequestReady}).Error; err != nil {
+		updates := map[string]any{"provider_payment_token": paymentToken, "provider_payment_url": paymentURL, "provider_request_state": providerRequestReady}
+		if topup.Provider == models.BillingProviderDuitku {
+			if topup.ProviderTransactionID != nil && *topup.ProviderTransactionID != paymentToken {
+				return ErrInvalidPaymentNotification
+			}
+			updates["provider_transaction_id"] = paymentToken
+		}
+		if err := tx.Model(topup).Updates(updates).Error; err != nil {
 			return fmt.Errorf("store payment request: %w", err)
 		}
 		topup.ProviderPaymentToken = paymentToken
@@ -245,6 +239,9 @@ func (s *TopupService) claimPaymentRequest(ctx context.Context, topup *models.To
 		}
 		switch topup.ProviderRequestState {
 		case providerRequestPending:
+			if expires, now := checkoutTimes(*topup, time.Now()); expires != nil && !now.Before(*expires) {
+				return nil
+			}
 			if err := tx.Model(topup).Update("provider_request_state", providerRequestCreating).Error; err != nil {
 				return fmt.Errorf("mark payment request creating: %w", err)
 			}
@@ -366,12 +363,16 @@ func parseOptionalIDRMinor(value string) (int64, error) {
 	return parseIDRMinor(value)
 }
 
-func validatePaymentResponse(payment MidtransPaymentResponse) error {
+func validatePaymentResponse(payment MidtransPaymentResponse, provider string) error {
 	if payment.Token == "" || len(payment.Token) > 255 || payment.RedirectURL == "" || len(payment.RedirectURL) > 2048 {
 		return ErrPaymentProvider
 	}
 	parsed, err := url.Parse(payment.RedirectURL)
-	if err != nil || parsed.Scheme != "https" || (parsed.Host != "app.sandbox.midtrans.com" && parsed.Host != "app.midtrans.com") {
+	host := "app.midtrans.com"
+	if provider == models.BillingProviderMidtransSandbox {
+		host = "app.sandbox.midtrans.com"
+	}
+	if err != nil || parsed.Scheme != "https" || parsed.User != nil || parsed.Host != host {
 		return ErrPaymentProvider
 	}
 	return nil
@@ -415,15 +416,27 @@ func generateTopupProviderOrderID() (string, error) {
 }
 
 func topupView(topup models.Topup) TopupView {
+	return topupViewAt(topup, time.Now())
+}
+
+func topupViewAt(topup models.Topup, now time.Time) TopupView {
 	view := TopupView{
+		Sandbox:     models.SandboxProvider(topup.Provider),
 		ID:          topup.ID,
 		Credits:     topup.Credits,
 		AmountMinor: topup.AmountMinor,
 		Currency:    topup.Currency,
 		Status:      topup.Status,
 	}
-	if topup.Status == models.TopupStatusPending {
+	view.ExpiresAt, view.ServerTime = checkoutTimes(topup, now)
+	if view.ExpiresAt != nil && !now.Before(*view.ExpiresAt) {
+		return view
+	}
+	if topup.Status == models.TopupStatusPending && (topup.Provider == models.BillingProviderMidtrans || topup.Provider == models.BillingProviderMidtransSandbox) {
 		view.PaymentToken = topup.ProviderPaymentToken
+		view.PaymentURL = topup.ProviderPaymentURL
+	}
+	if topup.Provider == models.BillingProviderDuitku && topup.Status == models.TopupStatusPending && duitku.ValidPaymentURL(topup.ProviderPaymentURL, topup.ProviderPaymentToken) {
 		view.PaymentURL = topup.ProviderPaymentURL
 	}
 	return view
@@ -435,28 +448,4 @@ func loadWalletUserID(tx *gorm.DB, walletID uint) (uint, error) {
 		return 0, fmt.Errorf("load topup wallet: %w", err)
 	}
 	return wallet.UserID, nil
-}
-
-func sanitizePakasirPaymentURL(rawURL string) string {
-	if rawURL == "" {
-		return ""
-	}
-	parsed, err := url.Parse(rawURL)
-	if err != nil {
-		return ""
-	}
-	if parsed.Scheme != "https" {
-		return ""
-	}
-	if parsed.User != nil {
-		return ""
-	}
-	if parsed.Port() != "" && parsed.Port() != "443" {
-		return ""
-	}
-	host := strings.ToLower(parsed.Hostname())
-	if host != "app.pakasir.com" && host != "pakasir.com" {
-		return ""
-	}
-	return parsed.String()
 }

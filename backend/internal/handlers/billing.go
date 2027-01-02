@@ -97,7 +97,7 @@ func (h *BillingHandler) ListTopups(c *fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	view, err := h.catalog.ListAdminTopups(c.UserContext(), page, limit, billing.ListAdminTopupsFilter{Search: c.Query("search"), Status: c.Query("status")})
+	view, err := h.catalog.ListAdminTopups(c.UserContext(), page, limit, billing.ListAdminTopupsFilter{Mode: c.Query("mode"), Search: c.Query("search"), Status: c.Query("status")})
 	if err != nil {
 		return mapCatalogError(err)
 	}
@@ -476,6 +476,8 @@ func mapTopupError(err error) error {
 		return apperr.NewBadRequest("Invalid top-up request")
 	case errors.Is(err, billing.ErrBillingProfileRequired):
 		return apperr.New(400, "BILLING_PROFILE_REQUIRED", "Complete your billing profile before creating a top-up")
+	case errors.Is(err, billing.ErrTopupModeChanged):
+		return apperr.New(409, "TOPUP_MODE_CHANGED", "Payment mode changed. Review the checkout again.")
 	case errors.Is(err, billing.ErrTopupIdempotencyConflict):
 		return apperr.New(409, "TOPUP_IDEMPOTENCY_CONFLICT", "The idempotency key belongs to a different top-up request")
 	case errors.Is(err, billing.ErrTopupNotFound):
@@ -486,6 +488,8 @@ func mapTopupError(err error) error {
 		return apperr.New(409, "TOPUP_RECOVERY_REQUIRED", "Payment status is being reconciled before checkout can continue")
 	case errors.Is(err, billing.ErrInvalidPaymentNotification):
 		return apperr.New(401, "PAYMENT_NOTIFICATION_REJECTED", "Invalid payment notification")
+	case errors.Is(err, billing.ErrTopupRejected):
+		return apperr.New(422, "TOPUP_REJECTED", "Payment gateway rejected the checkout. Review your details before retrying.")
 	case errors.Is(err, billing.ErrPaymentProvider):
 		slog.Error("Payment provider failure", "error", err)
 		return apperr.New(502, "PAYMENT_PROVIDER_UNAVAILABLE", "Payment provider is currently unavailable. Please try again later or contact support.")
@@ -624,29 +628,13 @@ func (h *BillingHandler) GetUserBillingProfileAdmin(c *fiber.Ctx) error {
 	return c.JSON(profile)
 }
 
-type PakasirWebhookPayload struct {
-	Amount        int64  `json:"amount"`
-	OrderID       string `json:"order_id"`
-	Project       string `json:"project"`
-	Status        string `json:"status"`
-	PaymentMethod string `json:"payment_method"`
-	CompletedAt   string `json:"completed_at"`
-}
-
-func (h *BillingHandler) PakasirWebhook(c *fiber.Ctx) error {
-	var payload PakasirWebhookPayload
-	if err := decodeBillingWebhookJSON(c, &payload); err != nil {
-		return apperr.NewBadRequest("Invalid webhook payload")
+func (h *BillingHandler) DuitkuWebhook(c *fiber.Ctx) error {
+	media, _, err := mime.ParseMediaType(c.Get(fiber.HeaderContentType))
+	if err != nil || media != "application/x-www-form-urlencoded" {
+		return apperr.NewBadRequest("Invalid webhook content type")
 	}
-
-	if payload.OrderID == "" || payload.Amount <= 0 {
-		return apperr.NewBadRequest("Missing required webhook parameters")
-	}
-
-	err := h.topupService().ProcessPakasirWebhook(c.UserContext(), payload.OrderID, payload.Amount, payload.Status)
-	if err != nil {
+	if err := h.topupService().ProcessDuitkuWebhook(c.UserContext(), c.BodyRaw()); err != nil {
 		return mapTopupError(err)
 	}
-
-	return c.Status(fiber.StatusOK).JSON(fiber.Map{"status": "ok"})
+	return c.SendStatus(fiber.StatusOK)
 }

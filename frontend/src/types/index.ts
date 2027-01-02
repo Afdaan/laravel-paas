@@ -258,6 +258,8 @@ export interface InvoiceItemView {
 export interface BillingOverview {
   wallet: {
     balance_credits: number;
+    sandbox?: boolean;
+    topup_enabled?: boolean;
     ledger_entries: Array<{
       type: string;
       amount_credits: number;
@@ -284,8 +286,11 @@ export interface BillingOverview {
     amount_minor: number;
     currency: string;
     status: string;
+    sandbox?: boolean;
     payment_token?: string;
     payment_url?: string;
+    expires_at?: string;
+    server_time?: string;
     paid_at?: string;
     created_at: string;
   }>;
@@ -343,6 +348,9 @@ export interface TopupResponse {
   amount_minor: number;
   currency: string;
   status: string;
+  sandbox?: boolean;
   payment_token?: string;
   payment_url?: string;
+  expires_at?: string;
+  server_time?: string;
 }

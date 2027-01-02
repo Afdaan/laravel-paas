@@ -129,17 +129,14 @@ func TestProductionBillingWithoutMidtransWhenTopupDisabled(t *testing.T) {
 	cfg.BillingEnabled = true
 	cfg.BillingDeployBlockDays = 3
 	cfg.BillingGraceDays = 7
-	cfg.BillingTopupEnabled = false
 	if err := cfg.ValidateProductionSecurity(); err != nil {
 		t.Fatalf("billing enabled without midtrans should be valid when topup is disabled, got: %v", err)
 	}
 
-	cfg.BillingTopupEnabled = true
-	if err := cfg.ValidateProductionSecurity(); err == nil {
-		t.Fatal("expected error when BILLING_TOPUP_ENABLED=true without midtrans credentials")
+	if cfg.CanTopup("midtrans", 1) {
+		t.Fatal("checkout must stay unavailable without credentials")
 	}
 }
-
 
 func productionSecurityConfig() *Config {
 	return &Config{

@@ -158,7 +158,7 @@ func (h *GithubAppHandler) Webhook(c *fiber.Ctx) error {
 					_, _ = h.redisService.RemoveCommitStatusSyncIfMatched(commitSHA, createdAt)
 				} else {
 					slog.Warn("Failed to update initial GitHub commit status to pending, queued for reconciler", "project_id", p.ID, "error", err)
-					initLogContent = []byte(fmt.Sprintf("[%s] System Warning: Failed to update GitHub commit status to pending: %s\n", time.Now().Format("2006-01-02 15:04:05"), err.Error()))
+					initLogContent = fmt.Appendf(nil, "[%s] System Warning: Failed to update GitHub commit status to pending: %s\n", time.Now().Format("2006-01-02 15:04:05"), err.Error())
 				}
 			}
 

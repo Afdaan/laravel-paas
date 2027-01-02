@@ -10,7 +10,6 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,13 +17,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/laravel-paas/backend/internal/services/billing/gateway"
 	"github.com/laravel-paas/shared/config"
 	"github.com/laravel-paas/shared/models"
 )
 
 var (
-	ErrPaymentProvider            = errors.New("payment provider unavailable")
-	ErrInvalidPaymentNotification = errors.New("invalid payment notification")
+	ErrPaymentProvider            = gateway.ErrPaymentProvider
+	ErrInvalidPaymentNotification = gateway.ErrInvalidPaymentNotification
 )
 
 const (
@@ -76,7 +76,7 @@ type Client struct {
 func NewClient(cfg *config.Config) *Client {
 	snapURL := midtransSandboxSnapURL
 	apiURL := midtransSandboxAPIURL
-	if cfg != nil && cfg.MidtransProduction {
+	if cfg != nil && cfg.AppEnv == "production" {
 		snapURL = midtransProductionSnapURL
 		apiURL = midtransProductionAPIURL
 	}

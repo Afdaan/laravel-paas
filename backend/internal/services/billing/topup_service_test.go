@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,6 +14,7 @@ import (
 	"time"
 
 	"github.com/glebarez/sqlite"
+	"github.com/laravel-paas/backend/internal/services/billing/duitku"
 	"github.com/laravel-paas/shared/config"
 	"github.com/laravel-paas/shared/models"
 	"github.com/laravel-paas/shared/repositories"
@@ -385,7 +385,7 @@ func (g *fakeMidtransGateway) CreatePayment(ctx context.Context, _ MidtransPayme
 	if responseSet {
 		return response, nil
 	}
-	return MidtransPaymentResponse{Token: "token", RedirectURL: "https://app.sandbox.midtrans.com/snap/v2/vtweb/token"}, nil
+	return MidtransPaymentResponse{Token: "token", RedirectURL: "https://app.midtrans.com/snap/v2/vtweb/token"}, nil
 }
 func (g *fakeMidtransGateway) GetTransactionStatus(context.Context, string) (MidtransNotification, error) {
 	g.mu.Lock()
@@ -399,6 +399,30 @@ func (g *fakeMidtransGateway) GetTransactionStatus(context.Context, string) (Mid
 		status.SignatureKey = hex.EncodeToString(sum[:])
 	}
 	return status, nil
+}
+
+func setTestProvider(t *testing.T, db *gorm.DB, provider string) {
+	t.Helper()
+	if err := repositories.NewSettingRepository(db).Upsert(models.SettingDefaultPaymentProvider, provider); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func useTestProvider(t *testing.T, s *TopupService, provider string) {
+	t.Helper()
+	if s.db.Dialector.Name() == "sqlite" {
+		if err := s.db.AutoMigrate(&models.Setting{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setTestProvider(t, s.db, provider)
+	s.SetSettingService(setting.NewSettingService(repositories.NewSettingRepository(s.db), nil))
+}
+
+func signSandbox(n MidtransNotification) MidtransNotification {
+	sum := sha512.Sum512([]byte(n.OrderID + n.StatusCode + n.GrossAmount + "SB-server-key"))
+	n.SignatureKey = hex.EncodeToString(sum[:])
+	return n
 }
 
 func topupServiceFixture(t *testing.T) (*gorm.DB, models.User, *TopupService, *fakeMidtransGateway) {
@@ -420,7 +444,8 @@ func topupServiceFixture(t *testing.T) (*gorm.DB, models.User, *TopupService, *f
 		t.Fatal(err)
 	}
 	gateway := &fakeMidtransGateway{}
-	service := NewTopupService(db, NewWalletService(db), &config.Config{BillingEnabled: true, BillingTopupEnabled: true, BillingTopupProvider: models.BillingProviderMidtrans, MidtransServerKey: "server-key", MidtransMerchantID: "merchant-id"}, gateway)
+	service := NewTopupService(db, NewWalletService(db), &config.Config{BillingEnabled: true, AppEnv: "production", MidtransServerKey: "server-key", MidtransMerchantID: "merchant-id"}, gateway)
+	useTestProvider(t, service, models.BillingProviderMidtrans)
 	return db, user, service, gateway
 }
 
@@ -886,182 +911,10 @@ func TestTopupIdempotencyMatch(t *testing.T) {
 	}
 }
 
-type fakePakasirGateway struct {
-	createCalls    int
-	createdOrderID string
-	createdAmount  int64
-	method         string
-	paymentNumber  string
-}
-
-func (f *fakePakasirGateway) CreateTransaction(ctx context.Context, orderID string, amountMinor int64, method string) (PakasirCreateResponse, error) {
-	f.createCalls++
-	f.createdOrderID = orderID
-	f.createdAmount = amountMinor
-	f.method = method
-	paymentNumber := f.paymentNumber
-	if paymentNumber == "" {
-		paymentNumber = "https://app.pakasir.com/pay/test-project/" + orderID
-	}
-	return PakasirCreateResponse{
-		PaymentNumber: paymentNumber,
-		TotalPayment:  amountMinor,
-		Fee:           700,
-		ExpiredAt:     "2026-08-11 12:00:00",
-	}, nil
-}
-
-func (f *fakePakasirGateway) SimulatePayment(ctx context.Context, orderID string, amountMinor int64) error {
-	return nil
-}
-
-func (f *fakePakasirGateway) CancelTransaction(ctx context.Context, orderID string, amountMinor int64) error {
-	return nil
-}
-
-func (f *fakePakasirGateway) GetTransactionDetail(ctx context.Context, orderID string, amountMinor int64) (PakasirTransactionDetail, error) {
-	return PakasirTransactionDetail{
-		OrderID:       orderID,
-		Amount:        amountMinor,
-		Project:       "test-project",
-		Status:        "completed",
-		PaymentMethod: "qris",
-	}, nil
-}
-
-func TestTopupServiceWithPakasirProvider(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := db.AutoMigrate(&models.User{}, &models.Wallet{}, &models.WalletLedgerEntry{}, &models.TopupPackage{}, &models.Topup{}, &models.PaymentEvent{}, &models.BillingProfile{}); err != nil {
-		t.Fatal(err)
-	}
-	user := models.User{Email: "pakasir@example.test", Password: "test", Name: "Pakasir User"}
-	if err := db.Create(&user).Error; err != nil {
-		t.Fatal(err)
-	}
-	createValidBillingProfile(t, db, user.ID)
-	pkg := models.TopupPackage{Currency: models.BillingCurrencyIDR, Credits: 100, AmountMinor: 10000, Version: 1, IsActive: true}
-	if err := db.Create(&pkg).Error; err != nil {
-		t.Fatal(err)
-	}
-
-	pakasirGw := &fakePakasirGateway{paymentNumber: "00020101021226610016ID.CO.QRIS.WWW"}
-	cfg := &config.Config{
-		BillingEnabled:       true,
-		BillingTopupEnabled:  true,
-		BillingTopupProvider: "pakasir",
-		PakasirEnabled:       true,
-		PakasirProjectSlug:   "test-project",
-		PakasirAPIKey:        "test-key",
-		FrontendURL:          "https://runara.example",
-	}
-	service := NewTopupService(db, NewWalletService(db), cfg, nil, pakasirGw)
-
-	view, err := service.Create(context.Background(), user.ID, "client-pakasir-key", TopupInput{PackageID: pkg.ID})
-	if err != nil {
-		t.Fatalf("unexpected error creating topup: %v", err)
-	}
-	if view.PaymentURL == "" || view.Credits != 100 {
-		t.Fatalf("unexpected topup view: %+v", view)
-	}
-	paymentURL, err := url.Parse(view.PaymentURL)
-	if err != nil {
-		t.Fatalf("parse payment URL: %v", err)
-	}
-	returnURL, err := url.Parse(paymentURL.Query().Get("redirect"))
-	if err != nil {
-		t.Fatalf("parse return URL: %v", err)
-	}
-	var createdTopup models.Topup
-	if err := db.First(&createdTopup, view.ID).Error; err != nil {
-		t.Fatalf("load created topup: %v", err)
-	}
-	if returnURL.Path != "/billing" || returnURL.Query().Get("payment_return") != "pakasir" || returnURL.Query().Get("topup_ref") != createdTopup.ProviderOrderID || returnURL.Query().Get("topup_id") != "" {
-		t.Fatalf("unexpected return URL: %s", returnURL.String())
-	}
-	if pakasirGw.createdAmount != 10000 {
-		t.Fatalf("pakasir gateway did not receive transaction: %+v", pakasirGw)
-	}
-	if err := service.ProcessPakasirWebhook(context.Background(), pakasirGw.createdOrderID, pakasirGw.createdAmount, "completed"); err != nil {
-		t.Fatalf("process pakasir payment: %v", err)
-	}
-	var wallet models.Wallet
-	if err := db.Where("user_id = ?", user.ID).First(&wallet).Error; err != nil {
-		t.Fatalf("load credited wallet: %v", err)
-	}
-	if wallet.BalanceCredits != pkg.Credits {
-		t.Fatalf("wallet credits = %d, want %d", wallet.BalanceCredits, pkg.Credits)
-	}
-	var event models.PaymentEvent
-	if err := db.Where("provider_order_id = ?", pakasirGw.createdOrderID).First(&event).Error; err != nil {
-		t.Fatalf("load pakasir payment event: %v", err)
-	}
-	if event.ProcessedAt == nil {
-		t.Fatal("pakasir payment event was not marked processed")
-	}
-}
-
-func TestTopupServiceActiveProviderSwitching(t *testing.T) {
-	cfg := &config.Config{
-		BillingEnabled:      true,
-		BillingTopupEnabled: true,
-		PakasirEnabled:      true,
-		PakasirProjectSlug:  "test-project",
-	}
-
-	service := NewTopupService(nil, nil, cfg, nil, nil)
-	prov, err := service.activeProvider(context.Background())
-	if err != nil || prov != models.BillingProviderPakasir {
-		t.Fatalf("expected default provider pakasir, got %s (err: %v)", prov, err)
-	}
-}
-
-func TestTopupServicePakasirDisabledRejectsCreation(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := db.AutoMigrate(&models.User{}, &models.Wallet{}, &models.WalletLedgerEntry{}, &models.TopupPackage{}, &models.Topup{}); err != nil {
-		t.Fatal(err)
-	}
-	user := models.User{Email: "disabled-pakasir@example.test", Password: "test", Name: "Disabled Pakasir User"}
-	if err := db.Create(&user).Error; err != nil {
-		t.Fatal(err)
-	}
-	pkg := models.TopupPackage{Currency: models.BillingCurrencyIDR, Credits: 100, AmountMinor: 10000, Version: 1, IsActive: true}
-	if err := db.Create(&pkg).Error; err != nil {
-		t.Fatal(err)
-	}
-
-	pakasirGw := &fakePakasirGateway{}
-	midtransGw := &fakeMidtransGateway{}
-	// Pakasir is selected but disabled via flag, even though Midtrans credentials exist
-	cfg := &config.Config{
-		BillingEnabled:       true,
-		BillingTopupEnabled:  true,
-		BillingTopupProvider: "pakasir",
-		PakasirEnabled:       false,
-		PakasirProjectSlug:   "test-project",
-		PakasirAPIKey:        "test-key",
-		MidtransServerKey:    "midtrans-key",
-		MidtransMerchantID:   "midtrans-merchant",
-	}
-	service := NewTopupService(db, NewWalletService(db), cfg, midtransGw, pakasirGw)
-
-	_, err = service.Create(context.Background(), user.ID, "client-pakasir-disabled-key", TopupInput{PackageID: pkg.ID})
-	if err == nil {
-		t.Fatal("expected error when PAKASIR_ENABLED=false, got nil")
-	}
-	if !errors.Is(err, ErrPaymentProvider) {
-		t.Fatalf("expected ErrPaymentProvider, got: %v", err)
-	}
-	if midtransGw.createCalls != 0 {
-		t.Fatalf("expected 0 midtrans calls on fail-closed disabled pakasir, got %d", midtransGw.createCalls)
-	}
-	if pakasirGw.createCalls != 0 {
-		t.Fatalf("expected 0 pakasir calls, got %d", pakasirGw.createCalls)
+func TestTopupServiceMissingProviderFailsClosed(t *testing.T) {
+	service := NewTopupService(nil, nil, &config.Config{BillingEnabled: true}, nil)
+	if provider, err := service.activeProvider(context.Background()); provider != "" || !errors.Is(err, ErrTopupDisabled) {
+		t.Fatalf("expected no implicit payment provider, got %q (err: %v)", provider, err)
 	}
 }
 
@@ -1082,18 +935,12 @@ func TestTopupServiceMidtransUnconfiguredFailsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	pakasirGw := &fakePakasirGateway{}
 	midtransGw := &fakeMidtransGateway{}
-	// Midtrans is selected but has missing credentials, even though Pakasir is fully enabled
 	cfg := &config.Config{
-		BillingEnabled:       true,
-		BillingTopupEnabled:  true,
-		BillingTopupProvider: "midtrans",
-		PakasirEnabled:       true,
-		PakasirProjectSlug:   "test-project",
-		PakasirAPIKey:        "test-key",
+		BillingEnabled: true,
 	}
-	service := NewTopupService(db, NewWalletService(db), cfg, midtransGw, pakasirGw)
+	service := NewTopupService(db, NewWalletService(db), cfg, midtransGw, unexpectedDuitkuGateway{})
+	useTestProvider(t, service, models.BillingProviderMidtrans)
 
 	_, err = service.Create(context.Background(), user.ID, "client-midtrans-unconfigured-key", TopupInput{PackageID: pkg.ID})
 	if err == nil {
@@ -1101,9 +948,6 @@ func TestTopupServiceMidtransUnconfiguredFailsClosed(t *testing.T) {
 	}
 	if !errors.Is(err, ErrPaymentProvider) {
 		t.Fatalf("expected ErrPaymentProvider, got: %v", err)
-	}
-	if pakasirGw.createCalls != 0 {
-		t.Fatalf("expected 0 pakasir calls on fail-closed unconfigured midtrans, got %d", pakasirGw.createCalls)
 	}
 	if midtransGw.createCalls != 0 {
 		t.Fatalf("expected 0 midtrans calls, got %d", midtransGw.createCalls)
@@ -1150,20 +994,17 @@ func TestTopupServiceSettingDBReadFailureFailsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	pakasirGw := &fakePakasirGateway{}
 	midtransGw := &fakeMidtransGateway{}
 	cfg := &config.Config{
-		BillingEnabled:      true,
-		BillingTopupEnabled: true,
-		PakasirEnabled:      true,
-		PakasirProjectSlug:  "test-project",
-		PakasirAPIKey:       "test-key",
+		BillingEnabled: true,
+		AppEnv:         "production", MidtransServerKey: "midtrans-server-key",
+		MidtransMerchantID: "midtrans-merchant-id",
 	}
 
 	failingRepo := &failingSettingRepo{err: errors.New("database connection timeout")}
 	settingSvc := setting.NewSettingService(failingRepo, nil)
 
-	service := NewTopupService(db, NewWalletService(db), cfg, midtransGw, pakasirGw)
+	service := NewTopupService(db, NewWalletService(db), cfg, midtransGw, unexpectedDuitkuGateway{})
 	service.SetSettingService(settingSvc)
 
 	_, err = service.Create(context.Background(), user.ID, "client-db-err-key", TopupInput{PackageID: pkg.ID})
@@ -1181,16 +1022,13 @@ func TestTopupServiceSettingDBReadFailureFailsClosed(t *testing.T) {
 	}
 
 	// Verify neither gateway was called
-	if pakasirGw.createCalls != 0 {
-		t.Fatalf("expected 0 pakasir calls on DB read failure, got %d", pakasirGw.createCalls)
-	}
 	if midtransGw.createCalls != 0 {
 		t.Fatalf("expected 0 midtrans calls on DB read failure, got %d", midtransGw.createCalls)
 	}
 }
 
 func TestTopupServiceInvalidPersistedProviderFailsClosed(t *testing.T) {
-	for _, badValue := range []string{"", "   ", "stripe_unsupported", "INVALID_PROVIDER"} {
+	for _, badValue := range []string{"", "   ", "stripe_unsupported", "INVALID_PROVIDER", "pakasir"} {
 		t.Run(fmt.Sprintf("value_%q", badValue), func(t *testing.T) {
 			db, err := gorm.Open(sqlite.Open(fmt.Sprintf("file:%s_%x?mode=memory&cache=shared", t.Name(), badValue)), &gorm.Config{})
 			if err != nil {
@@ -1213,20 +1051,17 @@ func TestTopupServiceInvalidPersistedProviderFailsClosed(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			pakasirGw := &fakePakasirGateway{}
 			midtransGw := &fakeMidtransGateway{}
 			cfg := &config.Config{
-				BillingEnabled:      true,
-				BillingTopupEnabled: true,
-				PakasirEnabled:      true,
-				PakasirProjectSlug:  "test-project",
-				PakasirAPIKey:       "test-key",
+				BillingEnabled: true,
+				AppEnv:         "production", MidtransServerKey: "midtrans-server-key",
+				MidtransMerchantID: "midtrans-merchant-id",
 			}
 
 			settingRepo := repositories.NewSettingRepository(db)
 			settingSvc := setting.NewSettingService(settingRepo, nil)
 
-			service := NewTopupService(db, NewWalletService(db), cfg, midtransGw, pakasirGw)
+			service := NewTopupService(db, NewWalletService(db), cfg, midtransGw, unexpectedDuitkuGateway{})
 			service.SetSettingService(settingSvc)
 
 			idempotencyKey := fmt.Sprintf("client-invalid-prov-key-%s", badValue)
@@ -1245,9 +1080,6 @@ func TestTopupServiceInvalidPersistedProviderFailsClosed(t *testing.T) {
 			}
 
 			// Verify neither gateway was called
-			if pakasirGw.createCalls != 0 {
-				t.Fatalf("expected 0 pakasir calls on invalid persisted provider, got %d", pakasirGw.createCalls)
-			}
 			if midtransGw.createCalls != 0 {
 				t.Fatalf("expected 0 midtrans calls on invalid persisted provider, got %d", midtransGw.createCalls)
 			}
@@ -1272,20 +1104,17 @@ func TestTopupServiceSettingContextCancellationAndTimeoutFailsClosed(t *testing.
 		t.Fatal(err)
 	}
 
-	pakasirGw := &fakePakasirGateway{}
 	midtransGw := &fakeMidtransGateway{}
 	cfg := &config.Config{
-		BillingEnabled:      true,
-		BillingTopupEnabled: true,
-		PakasirEnabled:      true,
-		PakasirProjectSlug:  "test-project",
-		PakasirAPIKey:       "test-key",
+		BillingEnabled: true,
+		AppEnv:         "production", MidtransServerKey: "midtrans-server-key",
+		MidtransMerchantID: "midtrans-merchant-id",
 	}
 
 	failingRepo := &failingSettingRepo{err: errors.New("timeout")}
 	settingSvc := setting.NewSettingService(failingRepo, nil)
 
-	service := NewTopupService(db, NewWalletService(db), cfg, midtransGw, pakasirGw)
+	service := NewTopupService(db, NewWalletService(db), cfg, midtransGw, unexpectedDuitkuGateway{})
 	service.SetSettingService(settingSvc)
 
 	// Pre-canceled context
@@ -1302,7 +1131,7 @@ func TestTopupServiceSettingContextCancellationAndTimeoutFailsClosed(t *testing.
 	if err := db.Model(&models.Topup{}).Where("client_idempotency_key = ?", "client-canceled-key").Count(&count).Error; err != nil || count != 0 {
 		t.Fatalf("expected 0 topups created in DB, got %d (err: %v)", count, err)
 	}
-	if pakasirGw.createCalls != 0 || midtransGw.createCalls != 0 {
+	if midtransGw.createCalls != 0 {
 		t.Fatal("expected 0 gateway calls on canceled context")
 	}
 }
@@ -1351,22 +1180,17 @@ func TestTopupServiceSingleProviderResolutionPerCreate(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	pakasirGw := &fakePakasirGateway{}
 	midtransGw := &fakeMidtransGateway{}
 	cfg := &config.Config{
-		BillingEnabled:      true,
-		BillingTopupEnabled: true,
-		MidtransServerKey:   "midtrans-server-key",
-		MidtransMerchantID:  "midtrans-merchant-id",
-		PakasirEnabled:      true,
-		PakasirProjectSlug:  "test-project",
-		PakasirAPIKey:       "test-key",
+		BillingEnabled: true,
+		AppEnv:         "production", MidtransServerKey: "midtrans-server-key",
+		MidtransMerchantID: "midtrans-merchant-id",
 	}
 
 	settingRepo := repositories.NewSettingRepository(db)
 	settingSvc := setting.NewSettingService(settingRepo, nil)
 
-	service := NewTopupService(db, NewWalletService(db), cfg, midtransGw, pakasirGw)
+	service := NewTopupService(db, NewWalletService(db), cfg, midtransGw, unexpectedDuitkuGateway{})
 	service.SetSettingService(settingSvc)
 
 	view, err := service.Create(context.Background(), user.ID, "client-single-res-key", TopupInput{PackageID: pkg.ID})
@@ -1387,9 +1211,6 @@ func TestTopupServiceSingleProviderResolutionPerCreate(t *testing.T) {
 
 	if midtransGw.createCalls != 1 {
 		t.Fatalf("expected 1 midtrans call, got %d", midtransGw.createCalls)
-	}
-	if pakasirGw.createCalls != 0 {
-		t.Fatalf("expected 0 pakasir calls, got %d", pakasirGw.createCalls)
 	}
 }
 
@@ -1530,77 +1351,6 @@ func TestTopupReconcileByProviderOrderIDRejectsMalformedReference(t *testing.T) 
 	}
 }
 
-func TestTopupReconcilePakasirByProviderOrderID(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := db.AutoMigrate(&models.User{}, &models.Wallet{}, &models.WalletLedgerEntry{}, &models.TopupPackage{}, &models.Topup{}, &models.PaymentEvent{}, &models.BillingProfile{}); err != nil {
-		t.Fatal(err)
-	}
-	user := models.User{Email: "pakasir-reconcile-ref@example.test", Password: "test", Name: "Pakasir Reconcile User"}
-	if err := db.Create(&user).Error; err != nil {
-		t.Fatal(err)
-	}
-	createValidBillingProfile(t, db, user.ID)
-	pkg := models.TopupPackage{Currency: models.BillingCurrencyIDR, Credits: 100, AmountMinor: 10000, Version: 1, IsActive: true}
-	if err := db.Create(&pkg).Error; err != nil {
-		t.Fatal(err)
-	}
-
-	pakasirGw := &fakePakasirGateway{}
-	cfg := &config.Config{
-		BillingEnabled:      true,
-		BillingTopupEnabled: true,
-		PakasirEnabled:      true,
-		PakasirProjectSlug:  "test-project",
-		PakasirAPIKey:       "test-key",
-		FrontendURL:         "https://runara.example",
-	}
-	service := NewTopupService(db, NewWalletService(db), cfg, nil, pakasirGw)
-
-	view, err := service.Create(context.Background(), user.ID, "client-pakasir-ref-key", TopupInput{PackageID: pkg.ID})
-	if err != nil {
-		t.Fatalf("unexpected error creating topup: %v", err)
-	}
-
-	var topup models.Topup
-	if err := db.First(&topup, view.ID).Error; err != nil {
-		t.Fatal(err)
-	}
-
-	reconciledView, err := service.ReconcileByProviderOrderID(context.Background(), user.ID, topup.ProviderOrderID)
-	if err != nil {
-		t.Fatalf("reconcile by provider order id error: %v", err)
-	}
-	if reconciledView.Status != models.TopupStatusPaid {
-		t.Fatalf("expected paid status, got %s", reconciledView.Status)
-	}
-
-	var wallet models.Wallet
-	if err := db.Where("user_id = ?", user.ID).First(&wallet).Error; err != nil {
-		t.Fatalf("load credited wallet: %v", err)
-	}
-	if wallet.BalanceCredits != pkg.Credits {
-		t.Fatalf("wallet credits = %d, want %d", wallet.BalanceCredits, pkg.Credits)
-	}
-
-	// Idempotent retry: second reconcile does not double-credit
-	secondView, err := service.ReconcileByProviderOrderID(context.Background(), user.ID, topup.ProviderOrderID)
-	if err != nil {
-		t.Fatalf("second reconcile error: %v", err)
-	}
-	if secondView.Status != models.TopupStatusPaid {
-		t.Fatalf("expected paid status on second reconcile, got %s", secondView.Status)
-	}
-	if err := db.Where("user_id = ?", user.ID).First(&wallet).Error; err != nil {
-		t.Fatal(err)
-	}
-	if wallet.BalanceCredits != pkg.Credits {
-		t.Fatalf("wallet credits after duplicate reconcile = %d, want %d", wallet.BalanceCredits, pkg.Credits)
-	}
-}
-
 func TestTopupPendingLimitEnforced(t *testing.T) {
 	db, user, service, _ := topupServiceFixture(t)
 
@@ -1628,59 +1378,6 @@ func TestTopupPendingLimitEnforced(t *testing.T) {
 	}
 	if dbPendingCount != int64(MaxPendingTopupsPerWallet) {
 		t.Fatalf("expected exactly %d pending rows in DB, got %d", MaxPendingTopupsPerWallet, dbPendingCount)
-	}
-}
-
-func TestSanitizePakasirPaymentURL(t *testing.T) {
-	tests := []struct {
-		name     string
-		input    string
-		expected string
-	}{
-		{
-			name:     "valid app.pakasir.com https url",
-			input:    "https://app.pakasir.com/pay/runara/order-123",
-			expected: "https://app.pakasir.com/pay/runara/order-123",
-		},
-		{
-			name:     "valid pakasir.com https url",
-			input:    "https://pakasir.com/pay/runara/order-123",
-			expected: "https://pakasir.com/pay/runara/order-123",
-		},
-		{
-			name:     "http protocol rejected and empty returned",
-			input:    "http://app.pakasir.com/pay/runara/order-123",
-			expected: "",
-		},
-		{
-			name:     "evil domain rejected and empty returned",
-			input:    "https://evil-site.com/phishing",
-			expected: "",
-		},
-		{
-			name:     "userinfo rejected and empty returned",
-			input:    "https://admin:pass@app.pakasir.com/pay/runara/order-123",
-			expected: "",
-		},
-		{
-			name:     "custom non-443 port rejected and empty returned",
-			input:    "https://app.pakasir.com:8443/pay/runara/order-123",
-			expected: "",
-		},
-		{
-			name:     "empty input returns empty",
-			input:    "",
-			expected: "",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := sanitizePakasirPaymentURL(tt.input)
-			if got != tt.expected {
-				t.Errorf("sanitizePakasirPaymentURL(%q) = %q, want %q", tt.input, got, tt.expected)
-			}
-		})
 	}
 }
 
@@ -1719,14 +1416,13 @@ func TestTopupServiceCrossWalletReversalIndependence(t *testing.T) {
 
 	gateway := &fakeMidtransGateway{}
 	cfg := &config.Config{
-		BillingEnabled:       true,
-		BillingTopupEnabled:  true,
-		BillingTopupProvider: models.BillingProviderMidtrans,
-		MidtransServerKey:    "server-key",
-		MidtransMerchantID:   "merchant-id",
+		BillingEnabled: true,
+		AppEnv:         "production", MidtransServerKey: "server-key",
+		MidtransMerchantID: "merchant-id",
 	}
 	service := NewTopupService(db, walletService, cfg, gateway)
 
+	useTestProvider(t, service, models.BillingProviderMidtrans)
 	// User 2 creates topup
 	view2, err := service.Create(context.Background(), user2.ID, "user2-topup-key", TopupInput{PackageID: pkg.ID})
 	if err != nil {
@@ -1772,4 +1468,44 @@ func TestTopupServiceCrossWalletReversalIndependence(t *testing.T) {
 	if wallet2After.BalanceCredits != 0 {
 		t.Fatalf("expected wallet 2 balance to be 0 after refund, got %d", wallet2After.BalanceCredits)
 	}
+}
+
+// Any call to the embedded nil gateway fails the test before network I/O.
+type unexpectedDuitkuGateway struct{ duitku.Gateway }
+
+func TestMidtransSandboxCreditAndRefund(t *testing.T) {
+	db, user, s, g := topupServiceFixture(t)
+	ctx := context.Background()
+	s.cfg.MidtransServerKey = "SB-server-key"
+	s.cfg.AppEnv = "development"
+	setTestProvider(t, s.db, models.BillingProviderMidtransSandbox)
+	g.createResponseSet = true
+	g.createResponse = MidtransPaymentResponse{Token: "token", RedirectURL: "https://app.sandbox.midtrans.com/snap/v2/vtweb/token"}
+	v, err := s.Create(ctx, user.ID, "test", TopupInput{PackageID: 1})
+	if err != nil || !v.Sandbox || v.PaymentURL == "" {
+		t.Fatal(v, err)
+	}
+	var order models.Topup
+	if err = db.First(&order, v.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	setTestProvider(t, s.db, models.BillingProviderDuitku)
+	paid := signSandbox(signedNotification(order.ProviderOrderID, "settlement", "accept", "transaction-1"))
+	s.cfg.AppEnv = "production"
+	if err := s.ProcessNotification(ctx, paid); !errors.Is(err, ErrTopupDisabled) {
+		t.Fatalf("production accepted sandbox callback: %v", err)
+	}
+	s.cfg.AppEnv = "development"
+	for i := 0; i < 2; i++ {
+		if err = s.ProcessNotification(ctx, paid); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertTopupState(t, db, user.ID, v.ID, models.TopupStatusPaid, v.Credits, 1)
+	refund := signSandbox(signedNotification(order.ProviderOrderID, "refund", "", "transaction-1"))
+	g.status = refund
+	if err = s.ProcessNotification(ctx, refund); err != nil {
+		t.Fatal(err)
+	}
+	assertTopupState(t, db, user.ID, v.ID, models.TopupStatusRefunded, 0, 2)
 }
